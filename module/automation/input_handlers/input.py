@@ -1,5 +1,5 @@
 import random
-from time import sleep, time
+from time import perf_counter, sleep
 from typing import overload
 
 import pyautogui
@@ -684,84 +684,176 @@ class BackgroundInput(WinAbstractInput, metaclass=SingletonMeta):
 
 
 class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
-    """基于移动窗口位置改变光标相对位置的输入方式"""
+    """基于隐身穿透窗口对齐的后台输入方式：不移动物理鼠标、不抢前台焦点、不闪烁遮挡。"""
+
+    def set_pause(self) -> None:
+        super().set_pause()
+        if self.is_pause and screen.handle.isStealthBackground:
+            screen.handle.set_stealth_background(False)
+
+    def _ensure_stealth(self) -> None:
+        if screen.handle.hwnd == 0:
+            return
+        if screen.handle.isMinimized:
+            screen.handle.set_stealth_background(True)
+            screen.handle.restore()
+            sleep(0.2)
+        else:
+            screen.handle.set_stealth_background(True)
+
+    def _park_window(self) -> None:
+        if screen.handle.hwnd != 0:
+            screen.handle.park_offscreen()
+
+    def _send_mouse_move(self, x: int, y: int, buttons: int = 0) -> None:
+        hwnd = screen.handle.hwnd
+        if not hwnd:
+            return
+        long_position = win32api.MAKELONG(int(x), int(y))
+        if self.use_post_message:
+            win32api.PostMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
+        else:
+            win32gui.SendMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
+
+    def _hold_aligned(self, x: int, y: int, duration: float) -> None:
+        if duration <= 0:
+            return
+        end_time = perf_counter() + duration
+        last_cursor = self.get_mouse_position()
+        while perf_counter() < end_time:
+            cur_cursor = self.get_mouse_position()
+            if cur_cursor != last_cursor:
+                self._set_window_pos(x, y)
+                last_cursor = cur_cursor
+            sleep(0.005)
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
-        if not screen.handle.isActive:
-            return
-        current_mouse_position = self.get_mouse_position()
-        rect = screen.handle.rect(True)
-        if (
-            current_mouse_position[0] < rect[0]
-            or current_mouse_position[0] > rect[2]
-            or current_mouse_position[1] < rect[1]
-            or current_mouse_position[1] > rect[3]
-        ):
-            log.debug("当前鼠标位置不在游戏窗口内，取消移动到空白", stacklevel=2)
-            return
-        target = (int(coordinate[0]), int(coordinate[1]))
-        if current_mouse_position == target:
-            return
-        try:
-            win32api.SetCursorPos(target)
-        except PyWinTypesError as e:
-            log.debug(f"鼠标移动失败: {e}")
-            try:
-                pyautogui.moveTo(*target)
-            except Exception as e2:
-                log.error(f"鼠标移动失败: {type(e2)}: {e2}")
-        log.debug("鼠标移动到空白，避免遮挡", stacklevel=2)
+        """隐身后台模式下绝不移动物理鼠标：将窗口停泊到屏幕外即可消除悬停遮挡。"""
+        self._ensure_stealth()
+        self._park_window()
+        self._send_mouse_move(int(coordinate[0]), int(coordinate[1]), 0)
+        log.debug("后台隐身模式：窗口已停泊至屏幕外，无需移动物理鼠标", stacklevel=2)
         self.wait_pause()
 
-    def mouse_scroll(self, direction: int = 120) -> bool:
-        return False
+    def mouse_scroll(self, direction: int = -3) -> bool:
+        """通过 WM_MOUSEWHEEL 在后台执行滚轮缩放。"""
+        hwnd = screen.handle.hwnd
+        if not hwnd:
+            return False
+        if direction <= 0:
+            log.debug("鼠标滚动滚轮，远离界面", stacklevel=2)
+        else:
+            log.debug("鼠标滚动滚轮，拉近界面", stacklevel=2)
+        cx = max(1, screen.handle.width(True) // 2)
+        cy = max(1, screen.handle.height(True) // 2)
+        self._ensure_stealth()
+        try:
+            self._set_window_pos(cx, cy)
+            self.set_active()
+            self._send_mouse_move(cx, cy, 0)
+            self._hold_aligned(cx, cy, 0.02)
+            mx, my = self.get_mouse_position()
+            wheel_delta = (int(direction) * 120) & 0xFFFF
+            wparam = wheel_delta << 16
+            lparam = win32api.MAKELONG(int(mx), int(my))
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
+            else:
+                win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
+            self._hold_aligned(cx, cy, 0.05)
+        finally:
+            self._park_window()
+        self.wait_pause()
+        return True
 
     def mouse_drag(self, x, y, drag_time=0.1, dx=0, dy=0, move_back=True) -> None:
-        pos = self._set_window_pos(x, y)
-        self.set_active()
-        self.mouse_down(x, y)
-        self._window_move_to(x + dx, y + dy, duration=drag_time)
-        if drag_time * 0.3 > 0.5:
-            sleep(drag_time * 0.3)
-        else:
-            sleep(0.5)
-        self.mouse_up(x + dx, y + dy)
-        screen.handle.set_window_pos(*pos)
+        x, y, dx, dy = int(x), int(y), int(dx), int(dy)
+        end_x, end_y = x + dx, y + dy
+        self._ensure_stealth()
+        try:
+            self._set_window_pos(x, y)
+            self.set_active()
+            self._send_mouse_move(x, y, 0)
+            self._hold_aligned(x, y, 0.02)
+            self._set_window_pos(x, y)
+            self.mouse_down(x, y)
+            self._hold_aligned(x, y, 0.02)
+            self._window_move_between(x, y, end_x, end_y, duration=drag_time, dragging=True)
+            settle = drag_time * 0.3 if drag_time * 0.3 > 0.5 else 0.5
+            self._hold_aligned(end_x, end_y, settle)
+            self._set_window_pos(end_x, end_y)
+            self.mouse_up(end_x, end_y)
+            self._hold_aligned(end_x, end_y, 0.04)
+        finally:
+            self._park_window()
 
     def mouse_swipe_for_scroll(self, x, y, duration=0.3, dx=0, dy=0, move_back=True) -> None:
-        plan, settle_duration = build_windows_scroll_swipe_plan(
-            x, y, dx, dy, duration
-        )
-        pos = self._set_window_pos(*plan[0][0])
-        self.set_active()
-        self.mouse_down(*plan[0][0])
-        for point, move_duration in plan[1:]:
-            self._window_move_to(*point, duration=move_duration)
-        if settle_duration:
-            sleep(settle_duration)
-        self.mouse_up(*plan[-1][0])
-        screen.handle.set_window_pos(*pos)
+        plan, settle_duration = build_windows_scroll_swipe_plan(x, y, dx, dy, duration)
+        start_x, start_y = int(plan[0][0][0]), int(plan[0][0][1])
+        self._ensure_stealth()
+        try:
+            self._set_window_pos(start_x, start_y)
+            self.set_active()
+            self._send_mouse_move(start_x, start_y, 0)
+            self._hold_aligned(start_x, start_y, 0.02)
+            self._set_window_pos(start_x, start_y)
+            self.mouse_down(start_x, start_y)
+            prev_x, prev_y = start_x, start_y
+            for point, move_duration in plan[1:]:
+                nx, ny = int(point[0]), int(point[1])
+                self._window_move_between(prev_x, prev_y, nx, ny, duration=move_duration, dragging=True)
+                prev_x, prev_y = nx, ny
+            if settle_duration:
+                self._hold_aligned(prev_x, prev_y, settle_duration)
+            self._set_window_pos(prev_x, prev_y)
+            self.mouse_up(prev_x, prev_y)
+            self._hold_aligned(prev_x, prev_y, 0.04)
+        finally:
+            self._park_window()
 
     def mouse_drag_down(self, x, y, reverse=1, move_back=True) -> None:
         scale = cfg.set_win_size / 1080
-        self.set_active()
-        pos = self._set_window_pos(x, y)
-        self.mouse_down(x, y)
+        x, y = int(x), int(y)
         end_y = y + int(500 * scale * reverse)
-        self._window_move_to(x, end_y, duration=0.6)
-        self.mouse_up(x, end_y)
-
-        screen.handle.set_window_pos(*pos)
+        self._ensure_stealth()
+        try:
+            self._set_window_pos(x, y)
+            self.set_active()
+            self._send_mouse_move(x, y, 0)
+            self._hold_aligned(x, y, 0.02)
+            self._set_window_pos(x, y)
+            self.mouse_down(x, y)
+            self._window_move_between(x, y, x, end_y, duration=0.6, dragging=True)
+            self._hold_aligned(x, end_y, 0.05)
+            self._set_window_pos(x, end_y)
+            self.mouse_up(x, end_y)
+            self._hold_aligned(x, end_y, 0.04)
+        finally:
+            self._park_window()
 
     def mouse_drag_link(self, position: list, drag_time=0.1, move_back=False) -> None:
-        raw_pos = self._set_window_pos(position[0][0], position[0][1])
-        self.set_active()
-        self.mouse_down(position[0][0], position[0][1])
-        for pos in position:
-            self._window_move_to(pos[0], pos[1], duration=drag_time)
-
-        self.mouse_up(position[-1][0], position[-1][1])
-        screen.handle.set_window_pos(*raw_pos)
+        if not position:
+            return
+        start_x, start_y = int(position[0][0]), int(position[0][1])
+        self._ensure_stealth()
+        try:
+            self._set_window_pos(start_x, start_y)
+            self.set_active()
+            self._send_mouse_move(start_x, start_y, 0)
+            self._hold_aligned(start_x, start_y, 0.02)
+            self._set_window_pos(start_x, start_y)
+            self.mouse_down(start_x, start_y)
+            prev_x, prev_y = start_x, start_y
+            for pos in position[1:]:
+                nx, ny = int(pos[0]), int(pos[1])
+                self._window_move_between(prev_x, prev_y, nx, ny, duration=drag_time, dragging=True)
+                prev_x, prev_y = nx, ny
+            self._hold_aligned(prev_x, prev_y, 0.03)
+            self._set_window_pos(prev_x, prev_y)
+            self.mouse_up(prev_x, prev_y)
+            self._hold_aligned(prev_x, prev_y, 0.04)
+        finally:
+            self._park_window()
 
     def mouse_click_blank(self, coordinate=(1, 1), times=1, move_back=False) -> bool:
         msg = "点击（1，1）空白位置"
@@ -771,34 +863,33 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         self.mouse_click(x, y, times=times)
         return True
 
-    def _window_move_to(self, x_or_pos: int | tuple[int, int], y: int = -32000, duration: float = 0) -> tuple[int, int]:
-        if duration <= 0:
-            return self._set_window_pos(x_or_pos, y)
-        else:
-            if isinstance(x_or_pos, tuple):
-                target_x, target_y = x_or_pos
-            else:
-                target_x = x_or_pos
-                target_y = y
-        raw_pos = screen.handle.rect()[:2]
-        current_x, current_y = screen.handle.mouse_pos_to_client_mouse(*self.get_mouse_position())
-        accur = 7000
-        duration = int(max(duration, 0.02) * accur)
-        dx = (target_x - current_x) / duration * 100
-        dy = (target_y - current_y) / duration * 100
-        steps = duration // 100
-        time_per_step = duration / steps / accur
-        for index in range(steps - 1):
-            start = time()
-            x = int(current_x + dx * (index + 1))
-            y = int(current_y + dy * (index + 1))
-            self._set_window_pos(x, y)
-            elapsed = time() - start
-            if time_per_step - elapsed > 0.01:
-                sleep(time_per_step - elapsed)
-
-        self._set_window_pos(target_x, target_y)
-        return raw_pos
+    def _window_move_between(
+        self,
+        start_x: int,
+        start_y: int,
+        target_x: int,
+        target_y: int,
+        duration: float = 0,
+        *,
+        dragging: bool = False,
+    ) -> None:
+        buttons = win32con.MK_LBUTTON if dragging else 0
+        if duration <= 0.02:
+            self._set_window_pos(target_x, target_y)
+            self._send_mouse_move(target_x, target_y, buttons)
+            return
+        step_interval = 0.02
+        steps = max(2, int(duration / step_interval))
+        for index in range(1, steps + 1):
+            step_start = perf_counter()
+            ratio = index / steps
+            ix = int(start_x + (target_x - start_x) * ratio)
+            iy = int(start_y + (target_y - start_y) * ratio)
+            self._set_window_pos(ix, iy)
+            self._send_mouse_move(ix, iy, buttons)
+            remaining = step_interval - (perf_counter() - step_start)
+            if remaining > 0.002:
+                sleep(remaining)
 
     @overload
     def _set_window_pos(self, x_or_pos: int, y: int) -> tuple[int, int]: ...
@@ -809,36 +900,26 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         x_or_pos: int | tuple[int, int],
         y: int = -32000,
     ) -> tuple[int, int]:
-        """将窗口基于工作区左上角的指定位置移动到鼠标当前位置"""
+        """将窗口基于客户区左上角的指定位置无激活地对齐到当前物理鼠标下方。"""
         hwnd = screen.handle.hwnd
         if isinstance(x_or_pos, tuple):
             x, y = x_or_pos
         else:
             x = x_or_pos
-        if screen.handle.isMinimized:
-            screen.handle.set_window_transparent()
-            screen.handle.restore()
-            sleep(0.1)  # 先恢复窗口,防止被放在左上角
         original_rect = screen.handle.rect()
         mouse_pos = self.get_mouse_position()
         x = int(x)
         y = int(y)
-
-        if cfg.set_win_position == "free":
-            dx, dy = screen.handle.client_to_window(0, 0)
-        else:
-            dx = 0
-            dy = 0
+        dx, dy = screen.handle.client_to_window(0, 0)
         try:
             win32gui.SetWindowPos(
                 hwnd,
-                None,
+                win32con.HWND_BOTTOM,
                 mouse_pos[0] - x + dx,
                 mouse_pos[1] - y + dy,
                 0,
                 0,
                 win32con.SWP_NOSIZE
-                | win32con.SWP_NOZORDER
                 | win32con.SWP_NOACTIVATE
                 | win32con.SWP_NOSENDCHANGING
                 | win32con.SWP_NOREDRAW,
@@ -849,16 +930,14 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         return original_rect[:2]
 
     def set_active(self):
-        """将游戏窗口设置为输入焦点以让 Unity 接受输入事件"""
+        """将游戏窗口设置为逻辑输入焦点以让 Unity 接受输入事件（不抢占系统前台焦点）。"""
         hwnd = screen.handle.hwnd
         if hwnd:
-            # 如果最小化则显示
             if screen.handle.isMinimized:
-                screen.handle.set_window_transparent()
+                screen.handle.set_stealth_background(True)
                 screen.handle.restore()
-                sleep(0.5)
+                sleep(0.2)
 
-            # 发送激活消息（但不改变Z序）
             if self.use_post_message:
                 win32api.PostMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
             else:
@@ -867,10 +946,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             log.error("未初始化hwnd")
 
     def key_down(self, key: str):
-        """键盘按键按下
-        Args:
-            key (str): 按键名称
-        """
+        """键盘按键按下"""
         hwnd = screen.handle.hwnd
         vk = key_list[key.lower()]
         wparam = self._make_key_wparam(vk)
@@ -881,10 +957,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             win32api.SendMessage(hwnd, win32con.WM_KEYDOWN, wparam, lparam)
 
     def key_up(self, key: str):
-        """键盘按键抬起
-        Args:
-            key (str): 按键名称
-        """
+        """键盘按键抬起"""
         hwnd = screen.handle.hwnd
         vk = key_list[key.lower()]
         wparam = self._make_key_wparam(vk)
@@ -895,20 +968,14 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             win32api.SendMessage(hwnd, win32con.WM_KEYUP, wparam, lparam)
 
     def key_press(self, key):
-        """一次键盘按键操作
-        Args:
-            key (str): 按键名称
-        """
+        """一次键盘按键操作"""
         self.set_active()
         self.key_down(key)
+        sleep(0.02)
         self.key_up(key)
 
     def input_text(self, text: str):
-        """将 `text` 通过 WM_CHAR 消息逐字符输入窗口。
-
-        使用 WM_CHAR 消息而非 WM_SETTEXT，因为游戏窗口通常不处理 WM_SETTEXT。
-        对每个字符发送单独的 WM_CHAR 消息。
-        """
+        """将 `text` 通过 WM_CHAR 消息逐字符输入窗口。"""
         if not text:
             log.warning("未提供要粘贴的文本")
             return
@@ -917,66 +984,57 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             log.warning("未获取窗口句柄")
             return
         try:
-            # 对每个字符发送 WM_CHAR 消息
             for char in text:
                 char_code = ord(char)
-                # wParam: 字符代码（Unicode）
-                # lParam: 重复计数和标志（为简化起见设为 0）
                 if self.use_post_message:
                     win32api.PostMessage(hwnd, win32con.WM_CHAR, char_code, 0)
                 else:
                     win32api.SendMessage(hwnd, win32con.WM_CHAR, char_code, 0)
-                sleep(0.01)  # 字符之间的延迟，防止字符丢失
+                sleep(0.01)
         except Exception as e:
             log.debug(f"通过 WM_CHAR 输入文本失败: {e}")
 
     def mouse_down(self, x, y):
-        """鼠标左键按下
-        Args:
-            x (number): 相对于窗口左上角的 x 轴坐标
-            y (number): 相对于窗口左上角的 y 轴坐标
-        """
+        """鼠标左键按下"""
         x = int(x)
         y = int(y)
         hwnd = screen.handle.hwnd
-        long_positon = win32api.MAKELONG(x, y)
+        long_position = win32api.MAKELONG(x, y)
         if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, 0, long_positon)
-            sleep(0.02 + cfg.config.mouse_down_duration)
+            win32api.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, long_position)
         else:
-            win32api.SendMessage(hwnd, win32con.WM_LBUTTONDOWN, 0, long_positon)
-            sleep(0.01)
+            win32gui.SendMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, long_position)
 
     def mouse_up(self, x, y):
-        """鼠标左键抬起
-        Args:
-            x (number): 相对于窗口左上角的 x 轴坐标
-            y (number): 相对于窗口左上角的 y 轴坐标
-        """
+        """鼠标左键抬起"""
         x = int(x)
         y = int(y)
         hwnd = screen.handle.hwnd
-        long_positon = win32api.MAKELONG(x, y)
+        long_position = win32api.MAKELONG(x, y)
         if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_positon)
-            sleep(0.02)
+            win32api.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_position)
         else:
-            win32api.SendMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_positon)
-            sleep(0.01)
+            win32gui.SendMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_position)
 
     def mouse_click(self, x, y, times=1, move_back=False) -> bool:
+        x, y = int(x), int(y)
         msg = f"点击位置:({x},{y})"
         log.debug(msg, stacklevel=2)
-        pos = None
-        for _ in range(times):
-            if not pos:
-                pos = self._set_window_pos(x, y)
-            else:
+        hold_duration = max(0.045, float(cfg.config.mouse_down_duration or 0.045))
+        self._ensure_stealth()
+        try:
+            for _ in range(times):
                 self._set_window_pos(x, y)
-            self.set_active()
-            self.mouse_down(x, y)
-            self.mouse_up(x, y)
-        assert pos is not None
-        screen.handle.set_window_pos(*pos)
+                self.set_active()
+                self._send_mouse_move(x, y, 0)
+                self._hold_aligned(x, y, 0.02)
+                self._set_window_pos(x, y)
+                self.mouse_down(x, y)
+                self._hold_aligned(x, y, hold_duration)
+                self._set_window_pos(x, y)
+                self.mouse_up(x, y)
+                self._hold_aligned(x, y, 0.04)
+        finally:
+            self._park_window()
         self.wait_pause()
         return True

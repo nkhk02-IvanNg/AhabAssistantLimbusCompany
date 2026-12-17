@@ -19,7 +19,7 @@ from utils.utils import decrypt_string
 
 md_renderer = MarkdownIt("gfm-like", {"html": True})
 
-DEFAULT_REPO_OWNER = "KIYI671"
+DEFAULT_REPO_OWNER = "nkhk02-IvanNg"
 DEFAULT_REPO_NAME = "AhabAssistantLimbusCompany"
 
 _CDK_ERROR_MESSAGES = {
@@ -205,6 +205,21 @@ def check_latest_update(
     if flag and not cfg.get_value("check_update"):
         return UpdateCheckResult(status=UpdateStatus.SUCCESS, skipped=True)
 
+    if user != "KIYI671":
+        try:
+            data = check_update_info_github(user=user, repo=repo)
+            version = data["tag_name"]
+            github_assets_url = get_download_url_from_assets(data["assets"])
+            return _evaluate_release(
+                version=version,
+                raw_release_note=data["body"] or "",
+                github_assets_url=github_assets_url,
+                require_assets_url=True,
+            )
+        except Exception as e:
+            log.error(f"从 GitHub Fork 源检查更新失败:{e}")
+            return UpdateCheckResult(status=UpdateStatus.FAILURE)
+
     try:
         data = check_update_info_mirrorchyan(user=user, repo=repo)
         version = data["version_name"]
@@ -241,7 +256,7 @@ def resolve_assets_download_url(
 ) -> DownloadUrlResult:
     """根据更新源解析最终下载地址。"""
     try:
-        if cfg.update_source != "MirrorChyan":
+        if user != "KIYI671" or cfg.update_source != "MirrorChyan":
             return DownloadUrlResult(url=github_assets_url)
 
         if cfg.mirrorchyan_cdk == "":

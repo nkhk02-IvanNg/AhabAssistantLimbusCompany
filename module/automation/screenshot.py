@@ -41,8 +41,13 @@ class ScreenShot:
                     log.debug(f"adb截图报错 {type(e).__name__}: {e}")
                     return None
         else:
-            # 将窗口移动到屏幕可见区域，确保获取到完整的内容
-            screen.handle.bring_window_into_view(not cfg.background_click)
+            # 将窗口移动到屏幕可见区域，确保获取到完整的内容（隐身/窗口对齐后台模式下跳过，避免打断点击或拉回停泊窗口）
+            if (
+                cfg.win_input_type != "window_move"
+                and not screen.handle.isStealthBackground
+                and not screen.handle.isOffscreenParked
+            ):
+                screen.handle.bring_window_into_view(not cfg.background_click)
 
         if cfg.background_click:
             try:
@@ -190,7 +195,7 @@ class ScreenShot:
                 raise withOutGameWinError("未找到游戏窗口句柄，无法截图")
             if screen.handle.isMinimized:
                 raise ValueError("窗口最小化，无法截图")
-            elif screen.handle.isActive and screen.handle.isTransparent:
+            elif screen.handle.isActive and screen.handle.isTransparent and not screen.handle.isStealthBackground:
                 screen.handle.set_window_transparent(False)
 
             # 获取窗口的坐标和尺寸

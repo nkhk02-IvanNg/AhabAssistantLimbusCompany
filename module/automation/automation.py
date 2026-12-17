@@ -185,7 +185,11 @@ class Automation(metaclass=SingletonMeta):
                     return self._latest_screenshot.convert("L")
                 return self._latest_screenshot
 
-            screenshot = ScreenShot.take_screenshot(gray)
+            if cfg.win_input_type == "window_move":
+                with self._input_lock:
+                    screenshot = ScreenShot.take_screenshot(gray)
+            else:
+                screenshot = ScreenShot.take_screenshot(gray)
             self._remember_screenshot(screenshot)
             return screenshot
 
@@ -361,7 +365,11 @@ class Automation(metaclass=SingletonMeta):
                     time.sleep(wait_time)
 
                 with self._screenshot_lock:
-                    result = ScreenShot.take_screenshot(gray)
+                    if cfg.win_input_type == "window_move":
+                        with self._input_lock:
+                            result = ScreenShot.take_screenshot(gray)
+                    else:
+                        result = ScreenShot.take_screenshot(gray)
                     self._remember_screenshot(result)
                 if result:
                     self.screenshot = result
