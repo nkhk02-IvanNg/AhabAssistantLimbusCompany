@@ -22,6 +22,7 @@ on:
 jobs:
   # 先计算符合语义化版本的 CI 预发布版本，再把结果传给复用构建流程。
   prepare-version:
+    if: github.repository == 'KIYI671/AhabAssistantLimbusCompany'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -82,6 +83,7 @@ jobs:
 
   # 复用既有打包流程，只替换传入的构建版本号。测试不过就不打包。
   build:
+    if: github.repository == 'KIYI671/AhabAssistantLimbusCompany'
     needs: [prepare-version, test]
     uses: ./.github/workflows/reusable-build.yml
     with:
