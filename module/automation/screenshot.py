@@ -266,12 +266,20 @@ class ScreenShot:
 
         except ValueError:
             if screen.handle.isMinimized:
-                screen.handle.set_window_transparent(True)
-                screen.handle.restore()
+                if cfg.win_input_type == "window_move":
+                    screen.handle.set_stealth_background(True)
+                    screen.handle.restore()
+                    from time import sleep
 
-                from time import sleep
+                    sleep(0.3)
+                    screen.handle.park_offscreen()
+                else:
+                    screen.handle.set_window_transparent(True)
+                    screen.handle.restore()
 
-                sleep(0.5)
+                    from time import sleep
+
+                    sleep(0.5)
                 return ScreenShot.background_screenshot(gray)
             else:
                 raise

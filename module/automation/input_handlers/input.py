@@ -708,22 +708,64 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         if screen.handle.isActive and not screen.handle.isStealthBackground:
             screen.handle.sync_user_resting_pos()
 
-    def _begin_window_action(self) -> bool:
+    def _prepare_foreground_stationary(self) -> bool:
+        """检查游戏是否由用户主动置于前台；若在前台则确保窗口可见且绝不移动/闪烁。"""
         self._wait_if_user_interacting()
-        was_active = screen.handle.isActive
-        if was_active:
-            screen.handle.sync_user_resting_pos()
-        self._ensure_stealth()
-        return was_active
-
-    def _end_window_action(self, was_active: bool) -> None:
-        if was_active or screen.handle.isActive:
+        if not screen.handle.isActive:
+            return False
+        if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
             screen.handle.set_stealth_background(False)
-        else:
-            self._park_window()
+        screen.handle.sync_user_resting_pos()
+        return True
+
+    def _fg_set_cursor_client(self, x: int, y: int) -> None:
+        """仅在用户主动点开前台观看时使用：不动窗口、不变透明，定位到客户区坐标。"""
+        rect = screen.handle.rect(True)
+        try:
+            win32api.SetCursorPos((rect[0] + int(x), rect[1] + int(y)))
+        except PyWinTypesError as e:
+            log.debug(f"前台定位光标失败: {e}")
+
+    def _fg_restore_cursor(self, pos: tuple[int, int]) -> None:
+        try:
+            win32api.SetCursorPos((int(pos[0]), int(pos[1])))
+        except PyWinTypesError as e:
+            log.debug(f"前台恢复光标失败: {e}")
+
+    def _fg_drag_cursor_between(
+        self,
+        start_x: int,
+        start_y: int,
+        target_x: int,
+        target_y: int,
+        duration: float = 0,
+        *,
+        dragging: bool = True,
+    ) -> None:
+        buttons = win32con.MK_LBUTTON if dragging else 0
+        if duration <= 0.02:
+            self._fg_set_cursor_client(target_x, target_y)
+            self._send_mouse_move(target_x, target_y, buttons)
+            return
+        step_interval = 0.02
+        steps = max(2, int(duration / step_interval))
+        for index in range(1, steps + 1):
+            step_start = perf_counter()
+            ratio = index / steps
+            ix = int(start_x + (target_x - start_x) * ratio)
+            iy = int(start_y + (target_y - start_y) * ratio)
+            self._fg_set_cursor_client(ix, iy)
+            self._send_mouse_move(ix, iy, buttons)
+            remaining = step_interval - (perf_counter() - step_start)
+            if remaining > 0.002:
+                sleep(remaining)
 
     def _park_window(self) -> None:
-        if screen.handle.hwnd != 0:
+        if screen.handle.hwnd == 0:
+            return
+        if screen.handle.isActive:
+            screen.handle.set_stealth_background(False)
+        else:
             screen.handle.park_offscreen()
 
     def _send_mouse_move(self, x: int, y: int, buttons: int = 0) -> None:
@@ -749,11 +791,8 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             sleep(0.005)
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
-        """隐身后台模式下绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时保持窗口可见可拖动。"""
-        if screen.handle.isActive:
-            if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
-                screen.handle.set_stealth_background(False)
-            screen.handle.sync_user_resting_pos()
+        """隐身后台模式下绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时保持窗口完全静止可见。"""
+        if self._prepare_foreground_stationary():
             self._send_mouse_move(int(coordinate[0]), int(coordinate[1]), 0)
             self.wait_pause()
             return
@@ -764,7 +803,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         self.wait_pause()
 
     def mouse_scroll(self, direction: int = -3) -> bool:
-        """通过 WM_MOUSEWHEEL 在后台执行滚轮缩放。"""
+        """通过 WM_MOUSEWHEEL 执行滚轮缩放（前台静止不动窗口，后台隐身对齐不抢鼠标）。"""
         hwnd = screen.handle.hwnd
         if not hwnd:
             return False
@@ -774,15 +813,24 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             log.debug("鼠标滚动滚轮，拉近界面", stacklevel=2)
         cx = max(1, screen.handle.width(True) // 2)
         cy = max(1, screen.handle.height(True) // 2)
-        was_active = self._begin_window_action()
+        wheel_delta = (int(direction) * 120) & 0xFFFF
+        wparam = wheel_delta << 16
+        if self._prepare_foreground_stationary():
+            rect = screen.handle.rect(True)
+            lparam = win32api.MAKELONG(int(rect[0] + cx), int(rect[1] + cy))
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
+            else:
+                win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
+            self.wait_pause()
+            return True
+        self._ensure_stealth()
         try:
             self._set_window_pos(cx, cy)
             self.set_active()
             self._send_mouse_move(cx, cy, 0)
             self._hold_aligned(cx, cy, 0.02)
             mx, my = self.get_mouse_position()
-            wheel_delta = (int(direction) * 120) & 0xFFFF
-            wparam = wheel_delta << 16
             lparam = win32api.MAKELONG(int(mx), int(my))
             if self.use_post_message:
                 win32api.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
@@ -790,14 +838,30 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
                 win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
             self._hold_aligned(cx, cy, 0.05)
         finally:
-            self._end_window_action(was_active)
+            self._park_window()
         self.wait_pause()
         return True
 
     def mouse_drag(self, x, y, drag_time=0.1, dx=0, dy=0, move_back=True) -> None:
         x, y, dx, dy = int(x), int(y), int(dx), int(dy)
         end_x, end_y = x + dx, y + dy
-        was_active = self._begin_window_action()
+        settle = drag_time * 0.3 if drag_time * 0.3 > 0.5 else 0.5
+        if self._prepare_foreground_stationary():
+            saved_cursor = self.get_mouse_position()
+            try:
+                self._fg_set_cursor_client(x, y)
+                self._send_mouse_move(x, y, 0)
+                sleep(0.02)
+                self.mouse_down(x, y)
+                sleep(0.02)
+                self._fg_drag_cursor_between(x, y, end_x, end_y, duration=drag_time, dragging=True)
+                sleep(settle)
+                self.mouse_up(end_x, end_y)
+                sleep(0.03)
+            finally:
+                self._fg_restore_cursor(saved_cursor)
+            return
+        self._ensure_stealth()
         try:
             self._set_window_pos(x, y)
             self.set_active()
@@ -807,18 +871,36 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_down(x, y)
             self._hold_aligned(x, y, 0.02)
             self._window_move_between(x, y, end_x, end_y, duration=drag_time, dragging=True)
-            settle = drag_time * 0.3 if drag_time * 0.3 > 0.5 else 0.5
             self._hold_aligned(end_x, end_y, settle)
             self._set_window_pos(end_x, end_y)
             self.mouse_up(end_x, end_y)
             self._hold_aligned(end_x, end_y, 0.04)
         finally:
-            self._end_window_action(was_active)
+            self._park_window()
 
     def mouse_swipe_for_scroll(self, x, y, duration=0.3, dx=0, dy=0, move_back=True) -> None:
         plan, settle_duration = build_windows_scroll_swipe_plan(x, y, dx, dy, duration)
         start_x, start_y = int(plan[0][0][0]), int(plan[0][0][1])
-        was_active = self._begin_window_action()
+        if self._prepare_foreground_stationary():
+            saved_cursor = self.get_mouse_position()
+            try:
+                self._fg_set_cursor_client(start_x, start_y)
+                self._send_mouse_move(start_x, start_y, 0)
+                sleep(0.02)
+                self.mouse_down(start_x, start_y)
+                prev_x, prev_y = start_x, start_y
+                for point, move_duration in plan[1:]:
+                    nx, ny = int(point[0]), int(point[1])
+                    self._fg_drag_cursor_between(prev_x, prev_y, nx, ny, duration=move_duration, dragging=True)
+                    prev_x, prev_y = nx, ny
+                if settle_duration:
+                    sleep(settle_duration)
+                self.mouse_up(prev_x, prev_y)
+                sleep(0.03)
+            finally:
+                self._fg_restore_cursor(saved_cursor)
+            return
+        self._ensure_stealth()
         try:
             self._set_window_pos(start_x, start_y)
             self.set_active()
@@ -837,13 +919,27 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(prev_x, prev_y)
             self._hold_aligned(prev_x, prev_y, 0.04)
         finally:
-            self._end_window_action(was_active)
+            self._park_window()
 
     def mouse_drag_down(self, x, y, reverse=1, move_back=True) -> None:
         scale = cfg.set_win_size / 1080
         x, y = int(x), int(y)
         end_y = y + int(500 * scale * reverse)
-        was_active = self._begin_window_action()
+        if self._prepare_foreground_stationary():
+            saved_cursor = self.get_mouse_position()
+            try:
+                self._fg_set_cursor_client(x, y)
+                self._send_mouse_move(x, y, 0)
+                sleep(0.02)
+                self.mouse_down(x, y)
+                self._fg_drag_cursor_between(x, y, x, end_y, duration=0.6, dragging=True)
+                sleep(0.05)
+                self.mouse_up(x, end_y)
+                sleep(0.03)
+            finally:
+                self._fg_restore_cursor(saved_cursor)
+            return
+        self._ensure_stealth()
         try:
             self._set_window_pos(x, y)
             self.set_active()
@@ -857,13 +953,31 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(x, end_y)
             self._hold_aligned(x, end_y, 0.04)
         finally:
-            self._end_window_action(was_active)
+            self._park_window()
 
     def mouse_drag_link(self, position: list, drag_time=0.1, move_back=False) -> None:
         if not position:
             return
         start_x, start_y = int(position[0][0]), int(position[0][1])
-        was_active = self._begin_window_action()
+        if self._prepare_foreground_stationary():
+            saved_cursor = self.get_mouse_position()
+            try:
+                self._fg_set_cursor_client(start_x, start_y)
+                self._send_mouse_move(start_x, start_y, 0)
+                sleep(0.02)
+                self.mouse_down(start_x, start_y)
+                prev_x, prev_y = start_x, start_y
+                for pos in position[1:]:
+                    nx, ny = int(pos[0]), int(pos[1])
+                    self._fg_drag_cursor_between(prev_x, prev_y, nx, ny, duration=drag_time, dragging=True)
+                    prev_x, prev_y = nx, ny
+                sleep(0.03)
+                self.mouse_up(prev_x, prev_y)
+                sleep(0.03)
+            finally:
+                self._fg_restore_cursor(saved_cursor)
+            return
+        self._ensure_stealth()
         try:
             self._set_window_pos(start_x, start_y)
             self.set_active()
@@ -881,7 +995,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(prev_x, prev_y)
             self._hold_aligned(prev_x, prev_y, 0.04)
         finally:
-            self._end_window_action(was_active)
+            self._park_window()
 
     def mouse_click_blank(self, coordinate=(1, 1), times=1, move_back=False) -> bool:
         msg = "点击（1，1）空白位置"
@@ -1049,7 +1163,22 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         msg = f"点击位置:({x},{y})"
         log.debug(msg, stacklevel=2)
         hold_duration = max(0.045, float(cfg.config.mouse_down_duration or 0.045))
-        was_active = self._begin_window_action()
+        if self._prepare_foreground_stationary():
+            saved_cursor = self.get_mouse_position()
+            try:
+                for _ in range(times):
+                    self._fg_set_cursor_client(x, y)
+                    self._send_mouse_move(x, y, 0)
+                    sleep(0.015)
+                    self.mouse_down(x, y)
+                    sleep(hold_duration)
+                    self.mouse_up(x, y)
+                    sleep(0.03)
+            finally:
+                self._fg_restore_cursor(saved_cursor)
+            self.wait_pause()
+            return True
+        self._ensure_stealth()
         try:
             for _ in range(times):
                 self._set_window_pos(x, y)
@@ -1063,6 +1192,6 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
                 self.mouse_up(x, y)
                 self._hold_aligned(x, y, 0.04)
         finally:
-            self._end_window_action(was_active)
+            self._park_window()
         self.wait_pause()
         return True
