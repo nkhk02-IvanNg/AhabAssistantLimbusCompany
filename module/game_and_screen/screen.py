@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from .game import Game
 
 _GUI_INMOVESIZE = 0x0002
+_WS_EX_NOACTIVATE = 0x08000000
+_WS_EX_APPWINDOW = 0x00040000
 
 
 class _GUITHREADINFO(ctypes.Structure):
@@ -456,7 +458,14 @@ class Handle:
                 if not self._is_offscreen_parked and not self.isMinimized and not self._is_rect_offscreen():
                     self._park_saved_pos = self.rect()[:2]
             ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-            ex_style |= win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT
+            # 加上 WS_EX_NOACTIVATE 防止最小化 AALC 或其他窗口时被 Windows 自动推到前台；
+            # 同时保留 WS_EX_APPWINDOW 确保任务栏图标可见。
+            ex_style |= (
+                win32con.WS_EX_LAYERED
+                | win32con.WS_EX_TRANSPARENT
+                | _WS_EX_NOACTIVATE
+                | _WS_EX_APPWINDOW
+            )
             win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
             win32gui.SetLayeredWindowAttributes(hwnd, 0, 0, win32con.LWA_ALPHA)
             win32gui.SetWindowPos(
@@ -477,11 +486,11 @@ class Handle:
         else:
             if self._stealth_saved_ex_style is not None:
                 ex_style = self._stealth_saved_ex_style & ~(
-                    win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT
+                    win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | _WS_EX_NOACTIVATE
                 )
             else:
                 ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-                ex_style &= ~(win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT)
+                ex_style &= ~(win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | _WS_EX_NOACTIVATE)
             win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
             self.ensure_window_visible_on_screen()
             win32gui.SetWindowPos(
@@ -776,7 +785,12 @@ class Screen(metaclass=SingletonMeta):
             # 取消始终置顶与隐身后台停泊状态，并确保窗口位于可见工作区
             self.handle.set_stealth_background(False)
             ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-            ex_style &= ~(win32con.WS_EX_TOPMOST | win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT)
+            ex_style &= ~(
+                win32con.WS_EX_TOPMOST
+                | win32con.WS_EX_LAYERED
+                | win32con.WS_EX_TRANSPARENT
+                | _WS_EX_NOACTIVATE
+            )
             # 应用修改后的扩展样式
             win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
             self.handle.set_window_transparent(False)
