@@ -94,6 +94,8 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
     # 游戏更新后新增的主题包尚未收录时的兜底权重，取自「未知 / unknown」配置项
     unknown_weight = int(theme_pack_list_zh.get("未知", theme_pack_list_en.get("unknown", -5)))
     refresh_times = 3
+    drag_failures = 0
+    banner_wait_count = 0
     if auto.find_element("mirror/road_in_mir/legend_assets.png", take_screenshot=True):
         return
     while True:
@@ -107,10 +109,18 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
                     "mirror/theme_pack/theme_pack_features.png",
                     find_type="image_with_multiple_targets",
                 ):
+                    if len(all_theme_pack) < 3 and banner_wait_count < 4:
+                        banner_wait_count += 1
+                        log.debug(f"仅识别到 {len(all_theme_pack)} 个主题包，等待进层动画结束...")
+                        sleep(1)
+                        continue
                     all_theme_pack.sort(key=lambda pos: (pos[0], pos[1]))
                     log.debug(f"选择卡包: {all_theme_pack[0]}")
                     if not _drag_select_pack(all_theme_pack[0]):
-                        break
+                        drag_failures += 1
+                        if drag_failures >= 3:
+                            break
+                        continue
                     msg = "此次主题包选择了最左边的（活动）卡包"
                     log.info(msg)
                     return
@@ -121,6 +131,11 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
                 find_type="image_with_multiple_targets",
                 take_screenshot=True,
             ):
+                if len(all_theme_pack) < 3 and banner_wait_count < 4:
+                    banner_wait_count += 1
+                    log.debug(f"仅识别到 {len(all_theme_pack)} 个主题包，等待进层动画结束...")
+                    sleep(1)
+                    continue
                 if floor == 5 and cfg.skip_event_pack:
                     all_theme_pack.sort(key=lambda pos: (pos[0], pos[1]))
                     all_theme_pack.pop(0)  # 删除最左边的卡包
@@ -154,7 +169,10 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
                     pack = all_theme_pack[max_index]
                     log.debug(f"选择卡包: {pack}")
                     if not _drag_select_pack(pack):
-                        break
+                        drag_failures += 1
+                        if drag_failures >= 3:
+                            break
+                        continue
                     msg = f"此次选择卡包关键词：{pack_name[max_index]}"
                     log.info(msg)
                     return
@@ -179,7 +197,10 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
                 pack = all_theme_pack[max_index]
                 log.debug(f"选择卡包: {pack}")
                 if not _drag_select_pack(pack):
-                    break
+                    drag_failures += 1
+                    if drag_failures >= 3:
+                        break
+                    continue
                 log.debug("无匹配最低阈值的主题包，选择最高权重主题包")
                 msg = f"无匹配最低阈值的主题包，选择最高权重主题包\n此次选择卡包关键词：{pack_name[max_index]}"
                 log.info(msg)
