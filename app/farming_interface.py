@@ -517,6 +517,10 @@ class FarmingInterfaceLeft(QWidget):
         self.pause_resume_button.clicked.connect(self.pause_or_resume_tasks)
         self.pause_resume_button.button.setMinimumSize(90, 70)
         self.pause_resume_button.setVisible(False)
+        self.preview_button = NormalTextButton("实时预览小窗", "game_preview", 0)
+        self.preview_button.clicked.connect(self.open_game_preview)
+        self.preview_button.button.setMinimumHeight(36)
+        self._game_preview = None
         scale_factor = QApplication.primaryScreen().logicalDotsPerInch() / 96  # Windows 标准 DPI 是 96
         font_size = min(14, int(14 / scale_factor))
         # 创建字体对象并设置大小
@@ -547,6 +551,7 @@ class FarmingInterfaceLeft(QWidget):
         self.action_button_layout.addWidget(self.link_start_button)
         self.action_button_layout.addWidget(self.pause_resume_button)
         self.hbox_layout.addLayout(self.action_button_layout)
+        self.hbox_layout.addWidget(self.preview_button)
 
     @staticmethod
     def select_all_function():
@@ -721,7 +726,7 @@ class FarmingInterfaceLeft(QWidget):
             # 跳过非 QWidget 类型的子对象（如信号、槽等）
             if not isinstance(child, QWidget):
                 continue
-            if child.objectName() in ("link_start", "pause_resume"):
+            if child.objectName() in ("link_start", "pause_resume", "game_preview"):
                 continue
             # 检查是否为目标控件类型
             if isinstance(
@@ -798,6 +803,15 @@ class FarmingInterfaceLeft(QWidget):
             return
         auto.set_pause()
         self.sync_pause_resume_button()
+
+    def open_game_preview(self):
+        from app.widget.game_preview import GamePreviewWindow
+
+        if self._game_preview is None:
+            self._game_preview = GamePreviewWindow()
+        self._game_preview.show()
+        self._game_preview.raise_()
+        self._game_preview.activateWindow()
 
     def sync_pause_resume_button(self):
         if self.link_start_button.get_text() == "Link Start!":

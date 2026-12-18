@@ -1,5 +1,5 @@
 import random
-from time import perf_counter, sleep
+from time import perf_counter, sleep, time
 from typing import overload
 
 import pyautogui
@@ -701,64 +701,24 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         else:
             screen.handle.set_stealth_background(True)
 
-    def _wait_if_user_interacting(self) -> None:
-        """用户正在前台拖动标题栏或手动按住鼠标操作时礼让等待，不与用户抢窗口。"""
-        while screen.handle.is_user_dragging_window():
-            sleep(0.05)
-        if screen.handle.isActive and not screen.handle.isStealthBackground:
+    def _wait_until_background(self) -> None:
+        """若用户主动将游戏点开到前台，则自动暂停一切输入（不抢鼠标、不闪现、不触发卡死重启），
+        待用户切回其他软件或最小化游戏后自动恢复无抢鼠标后台挂机。"""
+        announced = False
+        while screen.handle.hwnd != 0 and (screen.handle.isActive or screen.handle.is_user_dragging_window()):
+            if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
+                screen.handle.set_stealth_background(False)
             screen.handle.sync_user_resting_pos()
-
-    def _prepare_foreground_stationary(self) -> bool:
-        """检查游戏是否由用户主动置于前台；若在前台则确保窗口可见且绝不移动/闪烁。"""
-        self._wait_if_user_interacting()
-        if not screen.handle.isActive:
-            return False
-        if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
-            screen.handle.set_stealth_background(False)
-        screen.handle.sync_user_resting_pos()
-        return True
-
-    def _fg_set_cursor_client(self, x: int, y: int) -> None:
-        """仅在用户主动点开前台观看时使用：不动窗口、不变透明，定位到客户区坐标。"""
-        rect = screen.handle.rect(True)
-        try:
-            win32api.SetCursorPos((rect[0] + int(x), rect[1] + int(y)))
-        except PyWinTypesError as e:
-            log.debug(f"前台定位光标失败: {e}")
-
-    def _fg_restore_cursor(self, pos: tuple[int, int]) -> None:
-        try:
-            win32api.SetCursorPos((int(pos[0]), int(pos[1])))
-        except PyWinTypesError as e:
-            log.debug(f"前台恢复光标失败: {e}")
-
-    def _fg_drag_cursor_between(
-        self,
-        start_x: int,
-        start_y: int,
-        target_x: int,
-        target_y: int,
-        duration: float = 0,
-        *,
-        dragging: bool = True,
-    ) -> None:
-        buttons = win32con.MK_LBUTTON if dragging else 0
-        if duration <= 0.02:
-            self._fg_set_cursor_client(target_x, target_y)
-            self._send_mouse_move(target_x, target_y, buttons)
-            return
-        step_interval = 0.02
-        steps = max(2, int(duration / step_interval))
-        for index in range(1, steps + 1):
-            step_start = perf_counter()
-            ratio = index / steps
-            ix = int(start_x + (target_x - start_x) * ratio)
-            iy = int(start_y + (target_y - start_y) * ratio)
-            self._fg_set_cursor_client(ix, iy)
-            self._send_mouse_move(ix, iy, buttons)
-            remaining = step_interval - (perf_counter() - step_start)
-            if remaining > 0.002:
-                sleep(remaining)
+            if not announced:
+                log.info("游戏窗口位于前台，已自动暂停操作（切回其他软件或最小化游戏后自动继续）")
+                announced = True
+            self.restore_time = time()
+            sleep(0.1)
+        if announced:
+            if not screen.handle.isMinimized:
+                screen.handle.sync_user_resting_pos()
+            self.restore_time = time()
+            log.info("游戏已切回后台，自动恢复无抢鼠标后台挂机")
 
     def _park_window(self) -> None:
         if screen.handle.hwnd == 0:
@@ -791,9 +751,11 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             sleep(0.005)
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
-        """隐身后台模式下绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时保持窗口完全静止可见。"""
-        if self._prepare_foreground_stationary():
-            self._send_mouse_move(int(coordinate[0]), int(coordinate[1]), 0)
+        """绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时自动保持可见且不打扰。"""
+        if screen.handle.isActive:
+            if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
+                screen.handle.set_stealth_background(False)
+            screen.handle.sync_user_resting_pos()
             self.wait_pause()
             return
         self._ensure_stealth()
@@ -803,7 +765,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         self.wait_pause()
 
     def mouse_scroll(self, direction: int = -3) -> bool:
-        """通过 WM_MOUSEWHEEL 执行滚轮缩放（前台静止不动窗口，后台隐身对齐不抢鼠标）。"""
+        """通过 WM_MOUSEWHEEL 在后台执行滚轮缩放（前台时自动暂停等待）。"""
         hwnd = screen.handle.hwnd
         if not hwnd:
             return False
@@ -811,19 +773,11 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             log.debug("鼠标滚动滚轮，远离界面", stacklevel=2)
         else:
             log.debug("鼠标滚动滚轮，拉近界面", stacklevel=2)
+        self._wait_until_background()
         cx = max(1, screen.handle.width(True) // 2)
         cy = max(1, screen.handle.height(True) // 2)
         wheel_delta = (int(direction) * 120) & 0xFFFF
         wparam = wheel_delta << 16
-        if self._prepare_foreground_stationary():
-            rect = screen.handle.rect(True)
-            lparam = win32api.MAKELONG(int(rect[0] + cx), int(rect[1] + cy))
-            if self.use_post_message:
-                win32api.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
-            else:
-                win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
-            self.wait_pause()
-            return True
         self._ensure_stealth()
         try:
             self._set_window_pos(cx, cy)
@@ -846,21 +800,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         x, y, dx, dy = int(x), int(y), int(dx), int(dy)
         end_x, end_y = x + dx, y + dy
         settle = drag_time * 0.3 if drag_time * 0.3 > 0.5 else 0.5
-        if self._prepare_foreground_stationary():
-            saved_cursor = self.get_mouse_position()
-            try:
-                self._fg_set_cursor_client(x, y)
-                self._send_mouse_move(x, y, 0)
-                sleep(0.02)
-                self.mouse_down(x, y)
-                sleep(0.02)
-                self._fg_drag_cursor_between(x, y, end_x, end_y, duration=drag_time, dragging=True)
-                sleep(settle)
-                self.mouse_up(end_x, end_y)
-                sleep(0.03)
-            finally:
-                self._fg_restore_cursor(saved_cursor)
-            return
+        self._wait_until_background()
         self._ensure_stealth()
         try:
             self._set_window_pos(x, y)
@@ -881,25 +821,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     def mouse_swipe_for_scroll(self, x, y, duration=0.3, dx=0, dy=0, move_back=True) -> None:
         plan, settle_duration = build_windows_scroll_swipe_plan(x, y, dx, dy, duration)
         start_x, start_y = int(plan[0][0][0]), int(plan[0][0][1])
-        if self._prepare_foreground_stationary():
-            saved_cursor = self.get_mouse_position()
-            try:
-                self._fg_set_cursor_client(start_x, start_y)
-                self._send_mouse_move(start_x, start_y, 0)
-                sleep(0.02)
-                self.mouse_down(start_x, start_y)
-                prev_x, prev_y = start_x, start_y
-                for point, move_duration in plan[1:]:
-                    nx, ny = int(point[0]), int(point[1])
-                    self._fg_drag_cursor_between(prev_x, prev_y, nx, ny, duration=move_duration, dragging=True)
-                    prev_x, prev_y = nx, ny
-                if settle_duration:
-                    sleep(settle_duration)
-                self.mouse_up(prev_x, prev_y)
-                sleep(0.03)
-            finally:
-                self._fg_restore_cursor(saved_cursor)
-            return
+        self._wait_until_background()
         self._ensure_stealth()
         try:
             self._set_window_pos(start_x, start_y)
@@ -925,20 +847,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         scale = cfg.set_win_size / 1080
         x, y = int(x), int(y)
         end_y = y + int(500 * scale * reverse)
-        if self._prepare_foreground_stationary():
-            saved_cursor = self.get_mouse_position()
-            try:
-                self._fg_set_cursor_client(x, y)
-                self._send_mouse_move(x, y, 0)
-                sleep(0.02)
-                self.mouse_down(x, y)
-                self._fg_drag_cursor_between(x, y, x, end_y, duration=0.6, dragging=True)
-                sleep(0.05)
-                self.mouse_up(x, end_y)
-                sleep(0.03)
-            finally:
-                self._fg_restore_cursor(saved_cursor)
-            return
+        self._wait_until_background()
         self._ensure_stealth()
         try:
             self._set_window_pos(x, y)
@@ -959,24 +868,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         if not position:
             return
         start_x, start_y = int(position[0][0]), int(position[0][1])
-        if self._prepare_foreground_stationary():
-            saved_cursor = self.get_mouse_position()
-            try:
-                self._fg_set_cursor_client(start_x, start_y)
-                self._send_mouse_move(start_x, start_y, 0)
-                sleep(0.02)
-                self.mouse_down(start_x, start_y)
-                prev_x, prev_y = start_x, start_y
-                for pos in position[1:]:
-                    nx, ny = int(pos[0]), int(pos[1])
-                    self._fg_drag_cursor_between(prev_x, prev_y, nx, ny, duration=drag_time, dragging=True)
-                    prev_x, prev_y = nx, ny
-                sleep(0.03)
-                self.mouse_up(prev_x, prev_y)
-                sleep(0.03)
-            finally:
-                self._fg_restore_cursor(saved_cursor)
-            return
+        self._wait_until_background()
         self._ensure_stealth()
         try:
             self._set_window_pos(start_x, start_y)
@@ -1111,6 +1003,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def key_press(self, key):
         """一次键盘按键操作"""
+        self._wait_until_background()
         self.set_active()
         self.key_down(key)
         sleep(0.02)
@@ -1121,6 +1014,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         if not text:
             log.warning("未提供要粘贴的文本")
             return
+        self._wait_until_background()
         hwnd = screen.handle.hwnd
         if not hwnd:
             log.warning("未获取窗口句柄")
@@ -1163,21 +1057,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         msg = f"点击位置:({x},{y})"
         log.debug(msg, stacklevel=2)
         hold_duration = max(0.045, float(cfg.config.mouse_down_duration or 0.045))
-        if self._prepare_foreground_stationary():
-            saved_cursor = self.get_mouse_position()
-            try:
-                for _ in range(times):
-                    self._fg_set_cursor_client(x, y)
-                    self._send_mouse_move(x, y, 0)
-                    sleep(0.015)
-                    self.mouse_down(x, y)
-                    sleep(hold_duration)
-                    self.mouse_up(x, y)
-                    sleep(0.03)
-            finally:
-                self._fg_restore_cursor(saved_cursor)
-            self.wait_pause()
-            return True
+        self._wait_until_background()
         self._ensure_stealth()
         try:
             for _ in range(times):

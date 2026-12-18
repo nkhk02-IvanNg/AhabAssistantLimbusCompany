@@ -555,6 +555,9 @@ class MainWindow(FramelessWindow):
             else:
                 e.ignore()
                 return
+        preview = getattr(self.farming_interface.interface_left, "_game_preview", None)
+        if preview is not None:
+            preview.close()
         return super().closeEvent(e)
 
     def changeEvent(self, event):
