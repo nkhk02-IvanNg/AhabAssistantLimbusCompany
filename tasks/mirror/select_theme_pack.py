@@ -9,8 +9,13 @@ from utils.path_manager import path_manager
 
 
 def _drag_select_pack(pack, *, timeout: float = 6.0, interval: float = 0.5) -> bool:
+    # 模板 theme_pack_features.png 匹配的是卡包右上角的放大镜按钮，
+    # 直接从放大镜中心按下容易误触打开卡包详情弹窗，改为从卡包正中偏下位置拖入卡槽。
+    scale = cfg.set_win_size / 1080
+    drag_x = max(0, int(pack[0] - 80 * scale))
+    drag_y = max(0, int(pack[1] + 140 * scale))
     # 拖拽一次，连续三次截图均未识别到卡包及选包页标志且识别到后续页面，才返回 True。
-    auto.mouse_drag_down(pack[0], pack[1])
+    auto.mouse_drag_down(drag_x, drag_y)
     deadline = monotonic() + timeout
     confirmed_frames = 0
     while monotonic() < deadline:

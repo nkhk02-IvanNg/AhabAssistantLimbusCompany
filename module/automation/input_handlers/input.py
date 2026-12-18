@@ -846,7 +846,8 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     def mouse_drag_down(self, x, y, reverse=1, move_back=True) -> None:
         scale = cfg.set_win_size / 1080
         x, y = int(x), int(y)
-        end_y = y + int(500 * scale * reverse)
+        client_h = screen.handle.height(True) or int(cfg.set_win_size)
+        end_y = max(20, min(client_h - 30, y + int(500 * scale * reverse)))
         self._wait_until_background()
         self._ensure_stealth()
         try:
