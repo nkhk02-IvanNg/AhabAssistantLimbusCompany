@@ -195,8 +195,18 @@ class ScreenShot:
                 raise withOutGameWinError("未找到游戏窗口句柄，无法截图")
             if screen.handle.isMinimized:
                 raise ValueError("窗口最小化，无法截图")
-            elif screen.handle.isActive and screen.handle.isTransparent and not screen.handle.isStealthBackground:
-                screen.handle.set_window_transparent(False)
+            if screen.handle.isActive:
+                if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
+                    screen.handle.set_stealth_background(False)
+                elif screen.handle.isTransparent:
+                    screen.handle.set_window_transparent(False)
+                else:
+                    screen.handle.sync_user_resting_pos()
+            elif cfg.win_input_type == "window_move" and not screen.handle.isStealthBackground:
+                if not screen.handle.is_user_dragging_window():
+                    screen.handle.sync_user_resting_pos()
+                    screen.handle.set_stealth_background(True)
+                    screen.handle.park_offscreen()
 
             # 获取窗口的坐标和尺寸
             rect = screen.handle.rect(client=True)

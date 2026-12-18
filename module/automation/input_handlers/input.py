@@ -701,6 +701,27 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         else:
             screen.handle.set_stealth_background(True)
 
+    def _wait_if_user_interacting(self) -> None:
+        """用户正在前台拖动标题栏或手动按住鼠标操作时礼让等待，不与用户抢窗口。"""
+        while screen.handle.is_user_dragging_window():
+            sleep(0.05)
+        if screen.handle.isActive and not screen.handle.isStealthBackground:
+            screen.handle.sync_user_resting_pos()
+
+    def _begin_window_action(self) -> bool:
+        self._wait_if_user_interacting()
+        was_active = screen.handle.isActive
+        if was_active:
+            screen.handle.sync_user_resting_pos()
+        self._ensure_stealth()
+        return was_active
+
+    def _end_window_action(self, was_active: bool) -> None:
+        if was_active or screen.handle.isActive:
+            screen.handle.set_stealth_background(False)
+        else:
+            self._park_window()
+
     def _park_window(self) -> None:
         if screen.handle.hwnd != 0:
             screen.handle.park_offscreen()
@@ -728,7 +749,14 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             sleep(0.005)
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
-        """隐身后台模式下绝不移动物理鼠标：将窗口停泊到屏幕外即可消除悬停遮挡。"""
+        """隐身后台模式下绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时保持窗口可见可拖动。"""
+        if screen.handle.isActive:
+            if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
+                screen.handle.set_stealth_background(False)
+            screen.handle.sync_user_resting_pos()
+            self._send_mouse_move(int(coordinate[0]), int(coordinate[1]), 0)
+            self.wait_pause()
+            return
         self._ensure_stealth()
         self._park_window()
         self._send_mouse_move(int(coordinate[0]), int(coordinate[1]), 0)
@@ -746,7 +774,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             log.debug("鼠标滚动滚轮，拉近界面", stacklevel=2)
         cx = max(1, screen.handle.width(True) // 2)
         cy = max(1, screen.handle.height(True) // 2)
-        self._ensure_stealth()
+        was_active = self._begin_window_action()
         try:
             self._set_window_pos(cx, cy)
             self.set_active()
@@ -762,14 +790,14 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
                 win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
             self._hold_aligned(cx, cy, 0.05)
         finally:
-            self._park_window()
+            self._end_window_action(was_active)
         self.wait_pause()
         return True
 
     def mouse_drag(self, x, y, drag_time=0.1, dx=0, dy=0, move_back=True) -> None:
         x, y, dx, dy = int(x), int(y), int(dx), int(dy)
         end_x, end_y = x + dx, y + dy
-        self._ensure_stealth()
+        was_active = self._begin_window_action()
         try:
             self._set_window_pos(x, y)
             self.set_active()
@@ -785,12 +813,12 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(end_x, end_y)
             self._hold_aligned(end_x, end_y, 0.04)
         finally:
-            self._park_window()
+            self._end_window_action(was_active)
 
     def mouse_swipe_for_scroll(self, x, y, duration=0.3, dx=0, dy=0, move_back=True) -> None:
         plan, settle_duration = build_windows_scroll_swipe_plan(x, y, dx, dy, duration)
         start_x, start_y = int(plan[0][0][0]), int(plan[0][0][1])
-        self._ensure_stealth()
+        was_active = self._begin_window_action()
         try:
             self._set_window_pos(start_x, start_y)
             self.set_active()
@@ -809,13 +837,13 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(prev_x, prev_y)
             self._hold_aligned(prev_x, prev_y, 0.04)
         finally:
-            self._park_window()
+            self._end_window_action(was_active)
 
     def mouse_drag_down(self, x, y, reverse=1, move_back=True) -> None:
         scale = cfg.set_win_size / 1080
         x, y = int(x), int(y)
         end_y = y + int(500 * scale * reverse)
-        self._ensure_stealth()
+        was_active = self._begin_window_action()
         try:
             self._set_window_pos(x, y)
             self.set_active()
@@ -829,13 +857,13 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(x, end_y)
             self._hold_aligned(x, end_y, 0.04)
         finally:
-            self._park_window()
+            self._end_window_action(was_active)
 
     def mouse_drag_link(self, position: list, drag_time=0.1, move_back=False) -> None:
         if not position:
             return
         start_x, start_y = int(position[0][0]), int(position[0][1])
-        self._ensure_stealth()
+        was_active = self._begin_window_action()
         try:
             self._set_window_pos(start_x, start_y)
             self.set_active()
@@ -853,7 +881,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.mouse_up(prev_x, prev_y)
             self._hold_aligned(prev_x, prev_y, 0.04)
         finally:
-            self._park_window()
+            self._end_window_action(was_active)
 
     def mouse_click_blank(self, coordinate=(1, 1), times=1, move_back=False) -> bool:
         msg = "点击（1，1）空白位置"
@@ -1021,7 +1049,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         msg = f"点击位置:({x},{y})"
         log.debug(msg, stacklevel=2)
         hold_duration = max(0.045, float(cfg.config.mouse_down_duration or 0.045))
-        self._ensure_stealth()
+        was_active = self._begin_window_action()
         try:
             for _ in range(times):
                 self._set_window_pos(x, y)
@@ -1035,6 +1063,6 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
                 self.mouse_up(x, y)
                 self._hold_aligned(x, y, 0.04)
         finally:
-            self._park_window()
+            self._end_window_action(was_active)
         self.wait_pause()
         return True

@@ -655,9 +655,17 @@ class FarmingInterfaceLeft(QWidget):
             self._disable_setting(self.parent())
             self.create_and_start_script()
         else:
-            if cfg.set_reduce_miscontact and cfg.simulator is False:
-                # 手动停止时仍需恢复游戏窗口，但这里不再要求抢前台。
-                screen.reset_win(activate=False)
+            # 必须先终止脚本线程，再恢复游戏窗口，防止后台线程仍在移动窗口覆盖重置结果
+            thread_was_running = self.my_script is not None and self.my_script.isRunning()
+            self.stop_script()
+            if cfg.simulator is False:
+                if (
+                    cfg.set_reduce_miscontact
+                    or cfg.win_input_type == "window_move"
+                    or screen.handle.isStealthBackground
+                ):
+                    # 手动停止时仍需恢复游戏窗口，但这里不再要求抢前台。
+                    screen.reset_win(activate=False)
             else:
                 if cfg.simulator_type == 0:
                     from module.automation.input_handlers.simulator.mumu_control import (
@@ -685,9 +693,6 @@ class FarmingInterfaceLeft(QWidget):
             self._enable_setting(self.parent())
             self.reset_pause_resume_button()
             mediator.refresh_teams_order.emit()
-            # 检查线程是否仍在运行，如果仍在运行则执行清理，否则跳过（因为脚本已自行清理）
-            thread_was_running = self.my_script is not None and self.my_script.isRunning()
-            self.stop_script()
             if thread_was_running:
                 auto.clear_img_cache()
             mediator.mirror_bar_kill_signal.emit()
@@ -780,6 +785,7 @@ class FarmingInterfaceLeft(QWidget):
         if self.my_script and self.my_script.isRunning():
             log.debug("正在终止脚本线程...")
             self.my_script.terminate()  # 终止线程
+            self.my_script.wait(2000)
 
     def my_stop_shortcut(self):
         current_text = self.link_start_button.get_text()

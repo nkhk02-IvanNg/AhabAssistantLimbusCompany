@@ -529,7 +529,13 @@ class MainWindow(FramelessWindow):
                 self.window(),
             )
             if message_box.exec():
-                self.farming_interface.interface_left.my_script.terminate()
+                script = self.farming_interface.interface_left.my_script
+                script.terminate()
+                script.wait(2000)
+                if not cfg.simulator:
+                    from module.game_and_screen import screen as game_screen
+
+                    game_screen.reset_win(activate=False)
             else:
                 e.ignore()
                 return
