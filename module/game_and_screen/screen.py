@@ -553,21 +553,21 @@ class Screen(metaclass=SingletonMeta):
     def init_handle(self) -> bool:
         try:
             self.handle.init_handle(self.title)
-            if self.handle.hwnd == 0:
-                log.info(f"未能获取到游戏窗口: {self.title},尝试启动游戏")
-                self.game.start_game()
-                sleep(30)
-                self.handle.init_handle(self.title)
-
-            if self.handle.hwnd == 0:
-                log.error(f"未能获取到游戏窗口: {self.title}")
-                self.game.start_game()
-                return False
-            else:
+            if self.handle.hwnd != 0:
                 return True
+            log.info(f"未能获取到游戏窗口: {self.title},尝试启动游戏")
+            if not self.game.check_game_alive():
+                self.game.start_game()
+            for _ in range(30):
+                self.handle.init_handle(self.title)
+                if self.handle.hwnd != 0:
+                    return True
+                sleep(1)
+
+            log.error(f"未能获取到游戏窗口: {self.title}")
+            return False
         except Exception as e:
             log.error(f"未能获取到游戏窗口: {e}")
-            self.game.start_game()
             return False
 
     def set_win(self) -> None:

@@ -66,6 +66,10 @@ class ResourceSyncCoordinator(QObject):
         self._startup_sequence_continued = False
         self._resource_sync_status_kind = "hidden"
 
+    def _is_unattended_launch(self) -> bool:
+        """命令行或定时任务带 start 自动启动时，不阻塞在确认弹窗上。"""
+        return "start" in self._startup_argv[1:]
+
     def start_startup_check(self) -> None:
         """触发启动阶段的资源同步门禁检查。"""
         # 对外暴露的启动入口
@@ -122,9 +126,10 @@ class ResourceSyncCoordinator(QObject):
         # 第一步：读取软件更新提示开关，并为当前场景生成对应的门禁提示策略。
         check_update_enabled = cfg.get_value("check_update", True)
         if trigger == "startup":
-            show_success = check_update_enabled
-            show_failure = check_update_enabled
-            show_update_dialog = check_update_enabled
+            unattended = self._is_unattended_launch()
+            show_success = check_update_enabled and not unattended
+            show_failure = check_update_enabled and not unattended
+            show_update_dialog = check_update_enabled and not unattended
             notify_user_when_blocked = False
         elif trigger == "manual":
             show_success = False
@@ -446,6 +451,12 @@ class ResourceSyncCoordinator(QObject):
                 title=QCoreApplication.translate("ResourceSyncCoordinator", "检测到图片资源更新"),
                 content=QCoreApplication.translate("ResourceSyncCoordinator", "当前有任务运行，请稍后更新资源"),
             )
+            return
+
+        if context == "startup_auto" and self._is_unattended_launch():
+            self._set_resource_sync_status("update_available")
+            log.info(f"定时/无人值守启动已跳过图片资源同步确认弹窗：{summary_text}")
+            self._continue_startup_sequence_once()
             return
 
         if not self._confirm_apply_resource_sync(sync_plan, startup_context=context == "startup_auto"):

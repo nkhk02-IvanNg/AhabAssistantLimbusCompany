@@ -98,6 +98,8 @@ class ScheduleHelper_Win32:
         task_def.Settings.ExecutionTimeLimit = "PT0S"
         task_def.Settings.DisallowStartIfOnBatteries = False
         task_def.Settings.StopIfGoingOnBatteries = False
+        task_def.Settings.WakeToRun = True
+        task_def.Settings.StartWhenAvailable = True
 
         try:
             self.root.RegisterTaskDefinition(task_name, task_def, 6, None, None, 3)
@@ -129,6 +131,8 @@ class ScheduleHelper_Win32:
         task_def.Settings.ExecutionTimeLimit = "PT0S"
         task_def.Settings.DisallowStartIfOnBatteries = False
         task_def.Settings.StopIfGoingOnBatteries = False
+        task_def.Settings.WakeToRun = True
+        task_def.Settings.StartWhenAvailable = True
 
         try:
             self.root.RegisterTaskDefinition(task_name, task_def, 6, None, None, 3)

@@ -484,3 +484,159 @@ def test_shop_fuse_gift_skips_enhance_when_do_not_enhance_enabled(monkeypatch) -
 
     shop.fuse_gift()
     shop.enhance_gifts.assert_not_called()
+
+
+def test_unattended_start_skips_blocking_update_and_resource_modals(monkeypatch) -> None:
+    from PySide6.QtWidgets import QLabel, QWidget
+
+    from app.resource_sync_coordinator import ResourceSyncCoordinator
+    from app.workers.resource_sync import ResourceCheckPayload
+    from module.resource_sync import ResourceCheckResult, ResourceCheckStatus, ResourceSyncPlan
+
+    continued = {"count": 0}
+    win = QWidget()
+    lbl = QLabel()
+    coord = ResourceSyncCoordinator(
+        window=win,
+        status_label=lbl,
+        startup_argv=["AALC.exe", "start", "--exit", "autodaily"],
+        continue_startup=lambda: continued.__setitem__("count", continued["count"] + 1),
+        set_progress=lambda _v: None,
+        has_running_script=lambda: False,
+    )
+    assert coord._is_unattended_launch() is True
+
+    captured_kwargs: dict[str, object] = {}
+
+    def fake_check_update(*_a, **kw):
+        captured_kwargs.update(kw)
+
+    monkeypatch.setattr("app.resource_sync_coordinator.check_update", fake_check_update)
+    coord.start_startup_check()
+    assert captured_kwargs["show_update_dialog"] is False
+    assert captured_kwargs["show_success"] is False
+
+    confirm_mock = MagicMock()
+    monkeypatch.setattr(coord, "_confirm_apply_resource_sync", confirm_mock)
+    coord._resource_sync_worker_context = "startup_auto"
+    plan = ResourceSyncPlan(files_to_delete=["stale.png"])
+    check_res = ResourceCheckResult(
+        status=ResourceCheckStatus.UPDATE_AVAILABLE,
+        message="ok",
+    )
+    coord._on_resource_sync_check_finished(ResourceCheckPayload(check_result=check_res, sync_plan=plan))
+    confirm_mock.assert_not_called()
+    assert continued["count"] == 1
+
+
+def test_game_start_and_screen_init_handle_avoid_triple_launch(monkeypatch) -> None:
+    game_mod = importlib.import_module("module.game_and_screen.game")
+    screen_mod = importlib.import_module("module.game_and_screen.screen")
+    from module.game_and_screen.game import Game
+    from module.game_and_screen.screen import Screen
+
+    Game._instances.pop(Game, None)
+    Screen._instances.pop(Screen, None)
+
+    alive_checks = {"count": 0}
+    game = Game(MagicMock())
+    monkeypatch.setattr(game, "game_path", __file__)
+
+    def fake_alive():
+        alive_checks["count"] += 1
+        return alive_checks["count"] >= 3
+
+    monkeypatch.setattr(game, "check_game_alive", fake_alive)
+    open_mock = MagicMock()
+    startfile_mock = MagicMock()
+    monkeypatch.setattr(game_mod.webbrowser, "open", open_mock)
+    monkeypatch.setattr(game_mod.os, "startfile", startfile_mock)
+    monkeypatch.setattr(game_mod, "sleep", lambda _t: None)
+
+    assert game.start_game() is True
+    open_mock.assert_called_once()
+    startfile_mock.assert_not_called()
+
+    # Screen.init_handle should call start_game at most once while polling for hwnd.
+    scr = Screen("LimbusCompany", game)
+    hwnd_calls = {"count": 0}
+    start_mock = MagicMock()
+    monkeypatch.setattr(game, "check_game_alive", lambda: False)
+    monkeypatch.setattr(game, "start_game", start_mock)
+    monkeypatch.setattr(screen_mod, "sleep", lambda _t: None)
+
+    def fake_init_handle(_title=None):
+        hwnd_calls["count"] += 1
+        scr.handle._hwnd = 777 if hwnd_calls["count"] >= 3 else 0
+
+    monkeypatch.setattr(scr.handle, "init_handle", fake_init_handle)
+    assert scr.init_handle() is True
+    start_mock.assert_called_once()
+
+    Game._instances.pop(Game, None)
+    Screen._instances.pop(Screen, None)
+
+
+def test_init_game_detects_cold_start_and_enters_home(monkeypatch) -> None:
+    import tasks.base.script_task_scheme as sts
+
+    monkeypatch.setattr(sts.cfg, "simulator", False)
+    monkeypatch.setattr(sts.cfg, "set_windows", False)
+    monkeypatch.setattr(sts.cfg, "experimental_hdr_warning", False)
+    monkeypatch.setattr(sts.cfg, "skip_enkephalin", True)
+    monkeypatch.setattr(sts.cfg, "set_win_size", 1080)
+    monkeypatch.setattr(sts.cfg, "resonate_with_Ahab", False)
+    monkeypatch.setattr(sts.cfg, "daily_task", False)
+    monkeypatch.setattr(sts.cfg, "get_reward", False)
+    monkeypatch.setattr(sts.cfg, "buy_enkephalin", False)
+    monkeypatch.setattr(sts.cfg, "mirror", False)
+    monkeypatch.setattr(sts.cfg, "set_reduce_miscontact", False)
+    monkeypatch.setattr(sts, "_get_game_rendering_scale", lambda: 1)
+
+    monkeypatch.setattr(sts.game_process, "check_game_alive", lambda: False)
+    monkeypatch.setattr(sts.game_process, "start_game", MagicMock(return_value=True))
+    monkeypatch.setattr(sts.screen, "init_handle", lambda: True)
+    monkeypatch.setattr(sts.auto, "init_input", MagicMock())
+    monkeypatch.setattr(sts.auto, "clear_img_cache", MagicMock())
+    monkeypatch.setattr(sts.auto, "click_element", MagicMock(return_value=False))
+    monkeypatch.setattr(sts.retry_monitor, "start", MagicMock())
+    monkeypatch.setattr(sts.retry_monitor, "stop", MagicMock())
+    monkeypatch.setattr(sts.path_manager, "initialize_paths", MagicMock())
+    monkeypatch.setattr(sts, "get_after_completion_config", lambda: ([], "none"))
+    monkeypatch.setattr(sts, "execute_after_completion", lambda *_a: False)
+
+    back_mock = MagicMock()
+    monkeypatch.setattr(sts, "back_init_menu", back_mock)
+    sts.script_task()
+    back_mock.assert_called_once()
+
+
+def test_schedule_helper_enables_wake_to_run(monkeypatch) -> None:
+    from utils.schedule_helper import ScheduleHelper_Win32
+
+    helper = ScheduleHelper_Win32.__new__(ScheduleHelper_Win32)
+    fake_settings = SimpleNamespace(
+        Enabled=False,
+        Hidden=True,
+        ExecutionTimeLimit="",
+        DisallowStartIfOnBatteries=True,
+        StopIfGoingOnBatteries=True,
+        WakeToRun=False,
+        StartWhenAvailable=False,
+    )
+    fake_trigger = SimpleNamespace(StartBoundary="", DaysInterval=0, Enabled=False)
+    fake_action = SimpleNamespace(Path="", Arguments="", WorkingDirectory="")
+    fake_task_def = SimpleNamespace(
+        RegistrationInfo=SimpleNamespace(Description="", Author=""),
+        Triggers=SimpleNamespace(Create=lambda _t: fake_trigger),
+        Actions=SimpleNamespace(Create=lambda _t: fake_action),
+        Principal=SimpleNamespace(RunLevel=0, LogonType=0, Id=""),
+        Settings=fake_settings,
+    )
+    helper.scheduler = SimpleNamespace(NewTask=lambda _f: fake_task_def)
+    helper.root = SimpleNamespace(RegisterTaskDefinition=MagicMock())
+
+    helper.register_daily_task("AALC Daily Task", "start --exit autodaily", 4, 0)
+    assert fake_settings.WakeToRun is True
+    assert fake_settings.StartWhenAvailable is True
+    assert "autodaily" in fake_action.Arguments

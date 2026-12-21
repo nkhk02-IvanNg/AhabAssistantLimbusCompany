@@ -93,6 +93,7 @@ class MainWindow(FramelessWindow):
         self._pending_start_commands: list[list[str]] = []
         self._scheduled_start_pending = False
         self._scheduled_start_command: list[str] | None = None
+        self._unattended_task_active = False
 
         # 应用全局字体配置
         apply_font_config()
@@ -458,6 +459,7 @@ class MainWindow(FramelessWindow):
 
         self._scheduled_start_pending = False
         self._scheduled_start_command = None
+        self._unattended_task_active = True
         self._set_completion_actions_suspended(bool(self._pending_start_commands))
         mediator.finished_signal.emit()
         if not self._has_running_script():
@@ -475,6 +477,7 @@ class MainWindow(FramelessWindow):
         if self._pending_start_commands:
             QTimer.singleShot(250, self._start_next_queued_command)
         elif not self._scheduled_start_pending:
+            self._unattended_task_active = False
             self._set_completion_actions_suspended(False)
 
     def _start_next_queued_command(self) -> None:
@@ -628,6 +631,9 @@ class MainWindow(FramelessWindow):
 
     def show_hdr_warning(self, acknowledged_event):
         try:
+            if getattr(self, "_unattended_task_active", False):
+                log.warning("定时/无人值守运行中检测到显示器开启 HDR，已自动跳过阻塞弹窗并继续任务")
+                return
             MessageBoxWarning(
                 self.tr("检测到 HDR 已开启"),
                 self.tr(

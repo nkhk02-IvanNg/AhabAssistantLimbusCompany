@@ -282,7 +282,10 @@ class SettingInterface(QWidget):
         self.autodaily_card = DailySettingCard(
             FIF.HISTORY,
             QT_TRANSLATE_NOOP("DailySettingCard", "定时执行 1"),
-            QT_TRANSLATE_NOOP("DailySettingCard", "如果计算机处于启动状态，将在指定时间执行 AALC 任务"),
+            QT_TRANSLATE_NOOP(
+                "DailySettingCard",
+                "到点会自动启动 AALC 并拉起游戏执行任务（支持唤醒睡眠电脑；需保持无锁屏密码拦截）",
+            ),
             "autodaily",
             parent=self.autodaily_group,
         )

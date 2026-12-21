@@ -105,8 +105,9 @@ def to_get_reward():
         back_init_menu()
 
 
-def init_game():
+def init_game() -> bool:
     log.debug("初始化游戏")
+    cold_started = False
     if cfg.simulator:
         if cfg.simulator_type == 0:
             mumu_instance_number = 0
@@ -152,11 +153,13 @@ def init_game():
 
             SimulatorControl.connection_device.start_game()
     else:
+        cold_started = not game_process.check_game_alive()
         game_process.start_game()
         while not screen.init_handle():
-            sleep(10)
+            sleep(5)
         if cfg.set_windows:
             screen.set_win()
+    return cold_started
 
 
 def _warn_if_game_monitor_hdr_enabled(hooks: TaskHooks | None = None) -> None:
@@ -348,7 +351,7 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
     active_hooks = hooks or get_task_hooks()
     start_time = time()
     # 获取（启动）游戏对游戏窗口进行设置
-    init_game()
+    cold_started = init_game()
     _warn_if_game_monitor_hdr_enabled(active_hooks)
 
     if cfg.skip_enkephalin:
@@ -363,6 +366,12 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
     auto.clear_img_cache()
     log.debug(f"初始化图片路径: {path_manager.pic_path}")
     retry_monitor.start()
+
+    if cold_started or (
+        auto.take_screenshot() is not None and auto.find_element("base/clear_all_caches_assets.png", model="clam")
+    ):
+        log.info("检测到冷启动或停留在游戏登录标题页，先自动进入游戏主界面")
+        back_init_menu()
 
     if cfg.resonate_with_Ahab:
         Resonate_with_Ahab()

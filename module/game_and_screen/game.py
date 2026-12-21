@@ -18,6 +18,7 @@ class Game(metaclass=SingletonMeta):
         self.game_path_exists = True
         self.last_check_time = None
         self.check_in_short_time = 0
+        self._last_launch_time = 0.0
 
     def check_game_alive(self):
         """检查游戏是否存活：进程与主窗口都在才算存活。
@@ -62,18 +63,34 @@ class Game(metaclass=SingletonMeta):
             else:
                 return True
 
+        if time() - self._last_launch_time < 20:
+            self.log.debug("20 秒内已发起过游戏启动请求，等待进程拉起")
+            for _ in range(10):
+                if self.check_game_alive():
+                    return True
+                sleep(1)
+            return self.check_game_alive()
+
         if not os.path.exists(self.game_path):
             self.log.error(f"游戏路径不存在：{self.game_path}，使用steam命令启动...")
             self.game_path_exists = False
 
         try:
             # 调用系统打开该 URL（会触发 Steam 启动游戏）
+            self._last_launch_time = time()
             webbrowser.open(self.game_url)
             self.log.info("使用steam命令启动游戏")
-            sleep(5)
-            if not self.check_game_alive() and self.game_path_exists:
+            for _ in range(15):
+                if self.check_game_alive():
+                    return True
+                sleep(1)
+            if self.game_path_exists:
                 os.startfile(self.game_path)
-                self.log.info(f"游戏启动：{self.game_path}")
+                self.log.info(f"Steam 唤起超时，改由可执行路径直接启动：{self.game_path}")
+                for _ in range(8):
+                    if self.check_game_alive():
+                        return True
+                    sleep(1)
             return True
         except Exception as e:
             self.log.error(f"启动游戏时发生错误：{e}")
