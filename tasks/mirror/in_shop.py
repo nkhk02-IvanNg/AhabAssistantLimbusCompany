@@ -1,3 +1,4 @@
+import time
 from time import sleep
 
 from PIL import Image
@@ -66,6 +67,20 @@ class Shop:
         # 用于记录已升级的ego饰品
         self.enhance_gifts_list = []
         self.first_gift_enhance = False
+        self._current_fuse_keyword: str | None = None
+
+    def _wait_shop_ready(self, max_wait: float = 2.5) -> None:
+        """刷新商店后短等并轮询就绪，替代固定 3 秒死等。"""
+        sleep(0.8)
+        deadline = time.monotonic() + max_wait
+        for _ in range(3):
+            if auto.take_screenshot() is not None:
+                if auto.find_element("mirror/shop/shop_coins_assets.png") and not auto.find_element(
+                    "base/waiting_assets.png"
+                ):
+                    break
+            if time.monotonic() >= deadline:
+                break
 
     class RestartGame(Exception):
         pass
@@ -171,7 +186,7 @@ class Shop:
                             if buy_chance <= 0:
                                 auto.mouse_click_blank(times=3)
                                 break
-                        sleep(1)
+                        sleep(0.4)
                         auto.click_element(
                             "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
                             take_screenshot=True,
@@ -185,11 +200,11 @@ class Shop:
                     self.shopping_strategy and self.shopping_strategy_select in (1, 3, 4)
                 ):
                     if auto.click_element("mirror/shop/level_IV_to_buy.png", threshold=0.82):
-                        sleep(1)
+                        sleep(0.4)
                         while auto.take_screenshot() is None:
                             continue
                         if auto.click_element("mirror/shop/purchase_assets.png"):
-                            sleep(1)
+                            sleep(0.4)
                             while auto.take_screenshot() is None:
                                 continue
                             if retry() is False:
@@ -201,9 +216,9 @@ class Shop:
                             auto.mouse_click_blank()
 
                     if auto.click_element("mirror/shop/level_III_to_buy.png", threshold=0.82):
-                        sleep(1)
+                        sleep(0.4)
                         if auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=True):
-                            sleep(1)
+                            sleep(0.4)
                             if retry() is False:
                                 raise self.RestartGame()
                             auto.click_element(
@@ -230,28 +245,28 @@ class Shop:
                 while system_gift:
                     gift = system_gift.pop(0)
                     auto.mouse_action_with_pos((gift[0], gift[1]), offset=True)
-                    sleep(1)
+                    sleep(0.4)
                     while auto.take_screenshot() is None:
                         continue
                     if self.system == "bleed" and not cfg.not_skip_whitegossypium:
                         if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
                             auto.mouse_click_blank(times=2)
-                        sleep(1)
+                        sleep(0.4)
                     if auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=True):
-                        sleep(1)
+                        sleep(0.4)
                         auto.click_element(
                             "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
                             take_screenshot=True,
                         )
                         complete_count += 1
                         system_gift = re_sort_points(system_gift)
-                        auto.mouse_click_blank(times=3)
+                        auto.mouse_click_blank(times=1)
                         continue
                     else:
                         if auto.click_element("mirror/road_in_mir/ego_gift_get_confirm_assets.png",take_screenshot=True):
                             sleep(0.5)
-                        auto.mouse_click_blank(times=3)
-                        sleep(1)
+                        auto.mouse_click_blank(times=1)
+                        sleep(0.4)
 
             if self.second_system and self.second_system_action[1]:
                 if self.second_system_setting == 1 or (self.second_system_setting == 0 and self.fuse_IV is True):
@@ -264,28 +279,28 @@ class Shop:
                     while system_gift:
                         gift = system_gift.pop(0)
                         auto.mouse_action_with_pos((gift[0], gift[1]), offset=True)
-                        sleep(1)
+                        sleep(0.4)
                         while auto.take_screenshot() is None:
                             continue
                         if self.system == "bleed" and not cfg.not_skip_whitegossypium:
                             if auto.find_language_text("白棉花", ["white", "gossypium"], all_text=True):
                                 auto.mouse_click_blank(times=2)
-                            sleep(1)
+                            sleep(0.4)
                         if auto.click_element("mirror/shop/purchase_assets.png", take_screenshot=True):
-                            sleep(1)
+                            sleep(0.4)
                             auto.click_element(
                                 "mirror/road_in_mir/ego_gift_get_confirm_assets.png",
                                 take_screenshot=True,
                             )
                             complete_count += 1
                             system_gift = re_sort_points(system_gift)
-                            auto.mouse_click_blank(times=3)
+                            auto.mouse_click_blank(times=1)
                             continue
                         else:
                             if auto.click_element("mirror/road_in_mir/ego_gift_get_confirm_assets.png",take_screenshot=True):
                                 sleep(0.5)
-                            auto.mouse_click_blank(times=3)
-                            sleep(1)
+                            auto.mouse_click_blank(times=1)
+                            sleep(0.4)
 
             if retry() is False:
                 raise self.RestartGame()
@@ -295,7 +310,7 @@ class Shop:
             if my_remaining_money < 0:
                 log.warning("无法读取剩余金钱，跳过本次刷新")
             elif keyword_refresh_count < self.max_keyword_refresh and my_remaining_money >= 300:
-                auto.mouse_click_blank(times=3)
+                auto.mouse_click_blank(times=1)
                 if auto.click_element("mirror/shop/refresh_keyword_assets.png"):
                     sleep(1)
                     auto.click_element(
@@ -324,7 +339,7 @@ class Shop:
                             break
                     keyword_refresh_count += 1
                     auto.mouse_click_blank()
-                    sleep(3)
+                    self._wait_shop_ready()
                     if retry() is False:
                         raise self.RestartGame()
                     if self.skill_replacement and self.replacement < 3:
@@ -332,10 +347,10 @@ class Shop:
                     continue
 
             if normal_refresh_count < self.max_normal_refresh and my_remaining_money >= 200:
-                auto.mouse_click_blank(times=3)
+                auto.mouse_click_blank(times=1)
                 if auto.click_element("mirror/shop/refresh_assets.png"):
                     normal_refresh_count += 1
-                    sleep(3)
+                    self._wait_shop_ready()
                     if retry() is False:
                         raise self.RestartGame()
                     if self.skill_replacement and self.replacement < 3:
@@ -444,18 +459,22 @@ class Shop:
                 for coord in protect_coord:
                     gift_list = processing_coordinates(gift_list, coord)
 
-            # 直到合成概率90%
-            for coord in gift_list:
+            # 直到合成概率90%（至少需要选中 3 件素材后才检查）
+            reached_90 = False
+            for idx, coord in enumerate(gift_list):
                 auto.mouse_click(coord[0], coord[1])
-                if auto.find_element(
+                if idx < 2:
+                    sleep(0.15)
+                    continue
+                if auto.take_screenshot(interval=0.25) is not None and auto.find_element(
                     "mirror/shop/fuse_90%_assets.png",
                     threshold=0.97,
-                    take_screenshot=True,
                 ):
+                    reached_90 = True
                     break
 
             # 如果无法合成四级，或可用饰品不足三个，则退出此次合成
-            if not auto.find_element("mirror/shop/fuse_90%_assets.png", take_screenshot=True):
+            if not reached_90 and not auto.find_element("mirror/shop/fuse_90%_assets.png", take_screenshot=True):
                 return
             if not auto.find_element("mirror/shop/fusion_level_IV_gift_assets.png", threshold=0.9):
                 return
@@ -600,7 +619,7 @@ class Shop:
                     try:
                         gift_position = my_list[sequence]
                         auto.mouse_click(gift_position[0], gift_position[1])
-                        sleep(0.75)
+                        sleep(0.25)
                     except IndexError:
                         msg = f"饰品舍弃列表已经没有第{sequence + 1}项了"
                         log.debug(msg)
@@ -674,7 +693,6 @@ class Shop:
                 auto.mouse_drag(list_block[0], list_block[1], drag_time=1, dy=500)
                 continue
 
-            auto.mouse_click_blank(times=3)
             break
 
         if retry() is False:
@@ -759,7 +777,6 @@ class Shop:
                         auto.mouse_click_blank(times=3)
                         return
                 else:
-                    retry()
                     chance -= 1
 
                 auto.mouse_to_blank()
@@ -872,7 +889,26 @@ class Shop:
             sleep(1)
             break
 
-    def enter_fuse(self):
+    def _get_target_fuse_keyword(self) -> str:
+        if (
+            self.fuse_IV is True
+            and self.second_system is True
+            and self.fuse_second_IV is False
+            and self.second_system_action[0]
+            and self.fuse_aggressive_switch is True
+        ):
+            return self.second_system_select
+        return self.system
+
+    def enter_fuse(self, force_reenter: bool = False):
+        target_keyword = self._get_target_fuse_keyword()
+        if not force_reenter and self._current_fuse_keyword == target_keyword:
+            if auto.take_screenshot() is not None and auto.find_element("mirror/shop/fuse_label.png"):
+                return True
+        elif self._current_fuse_keyword is not None and self._current_fuse_keyword != target_keyword:
+            auto.mouse_click_blank(times=2)
+            self._current_fuse_keyword = None
+
         loop_count = 15
         auto.model = "clam"
         auto.mouse_to_blank()
@@ -881,26 +917,13 @@ class Shop:
             if auto.take_screenshot() is None:
                 continue
 
-            if (
-                self.fuse_IV is True
-                and self.second_system is True
-                and self.fuse_second_IV is False
-                and self.second_system_action[0]
-                and self.fuse_aggressive_switch is True
-            ):
-                if auto.click_element(f"mirror/shop/keyword/keyword_{self.second_system_select}.png"):
-                    while auto.take_screenshot() is None:
-                        continue
-                    if auto.click_element("mirror/shop/fuse_gift_confirm_assets.png", model="normal"):
-                        sleep(0.5)
-                        break
-            else:
-                if auto.click_element(f"mirror/shop/keyword/keyword_{self.system}.png"):
-                    while auto.take_screenshot() is None:
-                        continue
-                    if auto.click_element("mirror/shop/fuse_gift_confirm_assets.png", model="normal"):
-                        sleep(0.5)
-                        break
+            if auto.click_element(f"mirror/shop/keyword/keyword_{target_keyword}.png"):
+                while auto.take_screenshot() is None:
+                    continue
+                if auto.click_element("mirror/shop/fuse_gift_confirm_assets.png", model="normal"):
+                    self._current_fuse_keyword = target_keyword
+                    sleep(0.5)
+                    break
             if auto.click_element("mirror/shop/fuse_to_select_keyword_assets.png"):
                 continue
 
@@ -920,44 +943,44 @@ class Shop:
         return True
 
     def fuse_gift(self):
-        # 激进合成
-        if self.fuse_aggressive_switch and not self.only_system_fuse:
-            log.debug("开始执行第一次激进合成")
-            if self.enter_fuse() is False:
-                return False
-            self.fuse_useless_gifts_aggressive()
-            auto.mouse_click_blank(times=3)
-        if self.fuse_switch is False:
-            if self.fuse_IV is True and self.after_level_IV is True and self.after_level_IV_select == 3:
-                log.debug("合成四级后跳过商店，执行最后一次升级饰品")
-                self.enhance_gifts()
-            return
-        # 普通合成
-        if self.only_aggressive_fuse or self.only_system_fuse:
-            pass
-        else:
-            log.debug("开始执行普通合成")
-            if self.enter_fuse() is False:
-                return False
-            self.fuse_useless_gifts()
-            auto.mouse_click_blank(times=3)
+        self._current_fuse_keyword = None
+        should_enhance_after = False
+        try:
+            # 激进合成
+            if self.fuse_aggressive_switch and not self.only_system_fuse:
+                log.debug("开始执行第一次激进合成")
+                if self.enter_fuse() is False:
+                    return False
+                self.fuse_useless_gifts_aggressive()
+            if self.fuse_switch is False:
+                if self.fuse_IV is True and self.after_level_IV is True and self.after_level_IV_select == 3:
+                    should_enhance_after = True
+            else:
+                # 普通合成
+                if not (self.only_aggressive_fuse or self.only_system_fuse):
+                    log.debug("开始执行普通合成")
+                    if self.enter_fuse() is False:
+                        return False
+                    self.fuse_useless_gifts()
 
-        # 再次激进合成
-        if self.fuse_aggressive_switch and self.fuse_IV is not True and not self.only_system_fuse:
-            log.debug("开始执行第二次激进合成")
-            if self.enter_fuse() is False:
-                return False
-            self.fuse_useless_gifts_aggressive()
-            auto.mouse_click_blank(times=3)
-        if self.fuse_switch is False:
-            if self.fuse_IV is True and self.after_level_IV is True and self.after_level_IV_select == 3:
-                log.debug("合成四级后跳过商店，执行最后一次升级饰品")
-                self.enhance_gifts()
-            return
-        # 合成体系饰品
-        if not self.only_aggressive_fuse and not self.do_not_system_fuse:
-            self.fuse_system_gifts()
-            auto.mouse_click_blank(times=3)
+                # 再次激进合成
+                if self.fuse_aggressive_switch and self.fuse_IV is not True and not self.only_system_fuse:
+                    log.debug("开始执行第二次激进合成")
+                    if self.enter_fuse() is False:
+                        return False
+                    self.fuse_useless_gifts_aggressive()
+                if self.fuse_switch is False:
+                    if self.fuse_IV is True and self.after_level_IV is True and self.after_level_IV_select == 3:
+                        should_enhance_after = True
+                elif not self.only_aggressive_fuse and not self.do_not_system_fuse:
+                    # 合成体系饰品
+                    self.fuse_system_gifts()
+        finally:
+            self._current_fuse_keyword = None
+            auto.mouse_click_blank(times=2)
+        if should_enhance_after:
+            log.debug("合成四级后跳过商店，执行最后一次升级饰品")
+            self.enhance_gifts()
 
     def heal_sinner(self):
         # 全体治疗
@@ -1328,6 +1351,7 @@ class Shop:
 
     # 在商店的处理
     def in_shop(self, layer):
+        self._current_fuse_keyword = None
         heal = False
         sell = False
         buy = False
@@ -1346,9 +1370,9 @@ class Shop:
                 if auto.take_screenshot() is None:
                     continue
 
-                auto.mouse_click_blank(times=3)
-                auto.click_element("mirror/shop/return_assets.png")
-                sleep(1)
+                auto.mouse_click_blank(times=1)
+                if auto.click_element("mirror/shop/return_assets.png"):
+                    sleep(0.4)
 
                 if self.skill_replacement and skill is False:
                     self.replacement_skill()

@@ -37,6 +37,7 @@ class OCR(metaclass=SingletonMeta):
             },
             config_path=config_path,
         )
+        self._clahe = createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
     def run(self, image: Image.Image | np.ndarray | str) -> RapidOCROutput:
         """执行OCR识别，支持Image对象、文件路径和np.ndarray对象"""
@@ -45,11 +46,11 @@ class OCR(metaclass=SingletonMeta):
                 with Image.open(image) as image_file:
                     image_array = np.array(image_file)
             elif isinstance(image, Image.Image):
-                image_array = np.array(image)
+                image_array = np.asarray(image)
             elif isinstance(image, np.ndarray):
                 image_array = image
             else:
-                image_array = np.array(image)
+                image_array = np.asarray(image)
 
             if image_array.ndim == 2:
                 img_cv_gray = image_array
@@ -58,19 +59,16 @@ class OCR(metaclass=SingletonMeta):
                 if channel_count == 1:
                     img_cv_gray = image_array[:, :, 0]
                 elif channel_count == 3:
-                    img_cv = cv2.cvtColor(image_array, cv2.COLOR_RGB2BGR)
-                    img_cv_gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
+                    img_cv_gray = cv2.cvtColor(image_array, cv2.COLOR_RGB2GRAY)
                 elif channel_count == 4:
-                    img_cv = cv2.cvtColor(image_array, cv2.COLOR_RGBA2BGR)
-                    img_cv_gray = cv2.cvtColor(img_cv, cv2.COLOR_BGR2GRAY)
+                    img_cv_gray = cv2.cvtColor(image_array, cv2.COLOR_RGBA2GRAY)
                 else:
                     raise ValueError(f"不支持的图像通道数: {channel_count}")
             else:
                 raise ValueError(f"不支持的图像维度: {image_array.ndim}")
 
             # 自适应均衡化(均值化后更亮)
-            clahe = createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-            processed_image = clahe.apply(img_cv_gray)
+            processed_image = self._clahe.apply(img_cv_gray)
             results = self.engine(processed_image)
             self.log_results(results)
             return results

@@ -117,13 +117,12 @@ class Battle:
                 return True
             if auto.find_element("base/waiting_assets.png") or auto.find_element("base/waiting_2_assets.png"):
                 last_progress = now
-            sleep(0.5)
 
     @staticmethod
     def _update_wait_time(time: float = None, fail_flag: bool = False, total_count: int = 1):
-        MAX_WAITING = 3.0  # 最大等待时间
-        MIN_WAITING = 0.5  # 最小等待时间
-        INIT_WAITING = 1.5  # 初始等待时间
+        MAX_WAITING = 2.0  # 最大等待时间
+        MIN_WAITING = 0.4  # 最小等待时间
+        INIT_WAITING = 1.0  # 初始等待时间
         fail_adjust = 0.5
         success_adjust = -0.2
         if time is None:
@@ -150,7 +149,8 @@ class Battle:
         defense_for_solo_state: DefenseForSoloState | None = None,
         defense_for_solo_used_this_turn: bool = False,
     ) -> bool:
-        auto.mouse_click_blank()
+        if cfg.win_input_type != "window_move":
+            auto.mouse_click_blank()
         use_limited_defense = (
             defense_for_solo_state is not None
             and defense_for_solo_state.remaining_turns > 0
@@ -185,7 +185,7 @@ class Battle:
                 log.info(f"小指良单通连续防御已执行，剩余 {defense_for_solo_state.remaining_turns} 回合")
                 if defense_for_solo_state.remaining_turns == 0:
                     log.info("本次镜牢的连续防御已完成，后续回合恢复普通战斗操作")
-            sleep(2)
+            sleep(1.0)
             if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                 auto.key_press("p")
                 sleep(0.5)
@@ -202,7 +202,7 @@ class Battle:
                 auto.key_press("p")
                 sleep(0.5)
                 auto.key_press("enter")
-            sleep(2)
+            sleep(0.8)
             if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                 auto.key_press("p")
                 sleep(0.5)
@@ -219,8 +219,8 @@ class Battle:
                     auto.mouse_click(pos[0], pos[1])
                     auto.click_element("battle/gear_right.png")
             else:
-                sleep(1)
-                if not auto.find_element("battle/pause_assets.png", threshold=0.75):
+                sleep(0.6)
+                if not auto.find_element("battle/pause_assets.png", threshold=0.75, take_screenshot=True):
                     self.mouse_click_rate = True
                 else:
                     self.mouse_click_rate = False
@@ -307,7 +307,7 @@ class Battle:
 
             # 如果正在交战过程
             if auto.find_element("battle/pause_assets.png"):
-                sleep(2 * waiting)  # 战斗播片中增大间隔
+                sleep(min(1.8, 1.5 * waiting))  # 战斗播片中增大间隔
                 chance = self.INIT_CHANCE
                 first_turn = False
                 defense_for_solo_used_this_turn = False
@@ -441,8 +441,8 @@ class Battle:
                     perform_battle_operation()
                     chance = self.INIT_CHANCE
                     waiting = self._update_wait_time(waiting, False, total_count)
-                    sleep(1)
-                    if not auto.find_element("battle/pause_assets.png"):
+                    sleep(0.6)
+                    if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                         self.mouse_click_rate = True
                     continue
             if self.mouse_click_rate:
@@ -701,11 +701,10 @@ class Battle:
 
             auto.mouse_to_blank()
 
-            sleep(0.5)
+            sleep(0.25)
 
             auto.key_press("enter")
 
-            sleep(1)
             return True
         except Exception:
             return False

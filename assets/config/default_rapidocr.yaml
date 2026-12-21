@@ -2,7 +2,7 @@ Global:
     text_score: 0.5
 
     use_det: true
-    use_cls: true
+    use_cls: false
     use_rec: true
 
     min_height: 30
@@ -20,9 +20,9 @@ Global:
 
 EngineConfig:
     onnxruntime:
-        intra_op_num_threads: 2 # 图像操作并行线程数 限制为 2 防止占用过多 CPU 资源 同时不损失过多性能 也能防止资源抢占 下同
+        intra_op_num_threads: 4 # 图像操作并行线程数，适度提升 OCR 推理速度
         inter_op_num_threads: 2 # 节点并行线程数
-        enable_cpu_mem_arena: false
+        enable_cpu_mem_arena: true
 
         cpu_ep_cfg:
             arena_extend_strategy: "kSameAsRequested"
@@ -78,8 +78,8 @@ Det:
     model_path: null
     model_dir: null
 
-    limit_side_len: 736
-    limit_type: min
+    limit_side_len: 1280
+    limit_type: max
     std: [ 0.5, 0.5, 0.5 ]
     mean: [ 0.5, 0.5, 0.5 ]
 

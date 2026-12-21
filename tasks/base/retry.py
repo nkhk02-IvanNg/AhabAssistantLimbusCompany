@@ -151,22 +151,31 @@ def kill_game():
     if platform.system() == "Windows":
         from module.game_and_screen import screen
 
-        _, pid = win32process.GetWindowThreadProcessId(screen.handle.hwnd)
-        os.system(f"taskkill /F /PID {pid}")
+        hwnd = screen.handle.hwnd
+        pid = 0
+        if hwnd:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid > 0:
+                os.system(f"taskkill /F /PID {pid}")
+        if not hwnd or pid <= 0:
+            _terminate_game_processes(grace=3.0)
+        else:
+            sleep(0.5)
+            if list(_game_processes()):
+                _terminate_game_processes(grace=3.0)
     else:
         # 非 Windows：此前这里直接落到 sleep(10)，进程根本没被结束，
-        # 下面 30 s 的退出等待必然超时（Linux + Proton / 模拟器外置进程均命中）
+        # 下面退出等待必然超时（Linux + Proton / 模拟器外置进程均命中）
         _terminate_game_processes()
-    sleep(10)
     wait_start = time.time()
     while True:
         # 仅当遍历后找不到任何游戏进程时，才认为游戏已退出
         if not list(_game_processes()):
             break
-        if time.time() - wait_start > 30:
-            log.warning("等待游戏进程退出超时(30s)，继续后续流程")
+        if time.time() - wait_start > 15:
+            log.warning("等待游戏进程退出超时(15s)，继续后续流程")
             break
-        sleep(1)
+        sleep(0.5)
 
 
 def get_task_stall_timeout() -> int:
@@ -199,18 +208,30 @@ def check_times(start_time, timeout=None, logs=True):
         return False
 
 
-def retry():
+def _get_retry_modal_crop() -> tuple[int, int, int, int] | None:
+    screenshot = auto.screenshot
+    if screenshot is None or not hasattr(screenshot, "size"):
+        return None
+    w, h = screenshot.size
+    if w <= 0 or h <= 0:
+        return None
+    return (int(w * 0.15), int(h * 0.20), int(w * 0.85), int(h * 0.88))
+
+
+def retry(reuse_screenshot: bool = True):
     """重试连接。
 
-    为保证稳定性，retry 内循环始终刷新截图，避免复用旧帧导致误判。
+    首轮调用若当前业务截图足够新则直接复用，命中弹窗后再强制刷新截图，避免冗余截屏等待。
     """
     start_time = time.time()
     is_windows = not cfg.config.simulator
     if is_windows:
         saved_hwnd = screen.handle.hwnd
+    first_iter = True
     while True:
         if ensure_simulator_game_started():
             start_time = time.time()
+            first_iter = False
             continue
         if is_windows and screen.handle.hwnd != saved_hwnd:
             # 句柄发生变化则重置初始时间, 以免误判卡死
@@ -220,23 +241,30 @@ def retry():
             start_time = max(start_time, auto.get_restore_time())
         if check_times(start_time):
             return False
-        if auto.take_screenshot() is None:
+        if first_iter and reuse_screenshot and auto.is_screenshot_fresh(max_age=0.6):
+            pass
+        elif auto.take_screenshot() is None:
+            first_iter = False
             continue
+        first_iter = False
+        modal_crop = _get_retry_modal_crop()
+
+        def _to_abs(pos: tuple[int, int], crop: tuple[int, int, int, int] | None = modal_crop) -> tuple[int, int]:
+            return (pos[0] + crop[0], pos[1] + crop[1]) if crop else pos
+
         if auto.find_element("base/connecting_assets.png"):
             continue
-        if position := auto.find_element("base/retry_countdown.png"):
+        if position := auto.find_element("base/retry_countdown.png", my_crop=modal_crop):
             sleep(5)
-            auto.mouse_click(position[0], position[1], times=3)
+            auto.mouse_click(*_to_abs(position), times=3)
             continue
-        if auto.click_element("base/retry.png", threshold=0.9):
+        if position := auto.find_element("base/retry.png", threshold=0.9, my_crop=modal_crop):
+            auto.mouse_click(*_to_abs(position))
             auto.mouse_to_blank()
             continue
-        if (
-            auto.find_element("base/retry_countdown.png")
-            or auto.find_element("base/retry.png")
-            or auto.find_element("base/try_again.png")
-        ):
-            auto.click_element("base/retry.png", threshold=0.9)
+        if auto.find_element("base/try_again.png", my_crop=modal_crop):
+            if position := auto.find_element("base/retry.png", threshold=0.8, my_crop=modal_crop):
+                auto.mouse_click(*_to_abs(position))
             continue
         if auto.find_element("base/clear_all_caches_assets.png", model="clam"):
             if auto.click_element("base/update_confirm_assets.png"):

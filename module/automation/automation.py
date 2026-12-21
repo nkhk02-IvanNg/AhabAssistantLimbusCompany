@@ -55,6 +55,9 @@ class Automation(metaclass=SingletonMeta):
 
         self.img_cache = {}
         self._unavailable_feature_templates: set[str] = set()
+        self._logged_missing_targets: set[str] = set()
+        self._screenshot_array: np.ndarray | None = None
+        self._screenshot_array_source: Any = None
         self.last_screenshot_time = 0
         self.last_click_time = 0
         self.model = "clam"
@@ -168,6 +171,20 @@ class Automation(metaclass=SingletonMeta):
         self._latest_screenshot = screenshot
         self._latest_screenshot_monotonic = time.monotonic()
 
+    def _get_screenshot_array(self) -> np.ndarray:
+        if self.screenshot is None:
+            return np.empty((0, 0), dtype=np.uint8)
+        if self._screenshot_array is not None and self._screenshot_array_source is self.screenshot:
+            return self._screenshot_array
+        arr = np.asarray(self.screenshot)
+        self._screenshot_array = arr
+        self._screenshot_array_source = self.screenshot
+        return arr
+
+    def is_screenshot_fresh(self, max_age: float = 0.5) -> bool:
+        """判断当前业务截图是否在 max_age 秒内刚刚截取。"""
+        return self.screenshot is not None and (time.monotonic() - self._latest_screenshot_monotonic) <= max_age
+
     def invalidate_screenshot_cache(self) -> None:
         """让监控线程在下一轮检查时获取新截图。"""
         with self._screenshot_lock:
@@ -264,10 +281,14 @@ class Automation(metaclass=SingletonMeta):
         """
         # TODO:后续适配无需窗口设置模式
         x, y = coordinates
-        screenshot = np.array(self.screenshot)
+        if hasattr(self.screenshot, "size"):
+            width, height = self.screenshot.size
+        else:
+            arr = self._get_screenshot_array()
+            height, width = arr.shape[:2]
         if offset:
-            x = max(0, min(screenshot.shape[1], x + random.randint(-10, 10)))
-            y = max(0, min(screenshot.shape[0], y + random.randint(-10, 10)))
+            x = max(0, min(width, x + random.randint(-10, 10)))
+            y = max(0, min(height, y + random.randint(-10, 10)))
         return x, y
 
     def mouse_action_with_pos(
@@ -389,8 +410,11 @@ class Automation(metaclass=SingletonMeta):
                 from module.game_and_screen import screen
 
                 try:
-                    _, pid = win32process.GetWindowThreadProcessId(screen.handle.hwnd)
-                    os.system(f"taskkill /F /PID {pid}")
+                    hwnd = screen.handle.hwnd
+                    if hwnd:
+                        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                        if pid > 0:
+                            os.system(f"taskkill /F /PID {pid}")
                 except:
                     pass
                 from tasks.base.script_task_scheme import init_game
@@ -495,13 +519,18 @@ class Automation(metaclass=SingletonMeta):
                     target, threshold=threshold, my_crop=my_crop,
                     additional_stack=additional_stack + 1,
                 )
-            template = ImageUtils.load_image(target)
-            if target.endswith("assets.png"):
-                bbox = ImageUtils.get_bbox(template)
-                template = ImageUtils.crop(template, bbox)
+            existing_paths = ImageUtils.existing_image_paths(target)
+            template = None
+            if existing_paths:
+                template, _ = self._load_template_for_path(target, existing_paths[0], cacheable=True)
+            else:
+                template = ImageUtils.load_image(target)
+                if template is not None and target.endswith("assets.png"):
+                    bbox = ImageUtils.get_bbox(template)
+                    template = ImageUtils.crop(template, bbox)
             if template is None:
                 raise ValueError("读取图片失败")
-            screenshot = np.array(self.screenshot)
+            screenshot = self._get_screenshot_array()
             crop_offset = (0, 0)
             if my_crop:
                 crop_offset = (int(round(my_crop[0])), int(round(my_crop[1])))
@@ -703,7 +732,7 @@ class Automation(metaclass=SingletonMeta):
 
             if self.screenshot is None:
                 return None
-            screenshot = np.array(self.screenshot)
+            screenshot = self._get_screenshot_array()
             if screenshot.size == 0 or screenshot.ndim < 2 or 0 in screenshot.shape[:2]:
                 return None
             if cfg.set_win_size < 1440:
@@ -748,6 +777,8 @@ class Automation(metaclass=SingletonMeta):
         """清除图片缓存"""
         self.img_cache.clear()
         self._unavailable_feature_templates.clear()
+        self._logged_missing_targets.clear()
+        ImageUtils.clear_path_cache()
         gc.collect()  # 强制垃圾回收，清理内存
         log.debug("图片缓存已清除", stacklevel=2)
 
@@ -856,11 +887,13 @@ class Automation(metaclass=SingletonMeta):
 
             existing_paths = ImageUtils.existing_image_paths(target)
             if not existing_paths:
-                log.error(f"未找到图片： {target} ")
+                if target not in self._logged_missing_targets:
+                    self._logged_missing_targets.add(target)
+                    log.error(f"未找到图片： {target} ")
                 log.debug(f"无法加载图片: {target}", stacklevel=additional_stack + 3)
                 return None
 
-            screenshot = np.array(self.screenshot)
+            screenshot = self._get_screenshot_array()
             if my_crop:
                 screenshot = ImageUtils.crop(screenshot, my_crop)
 

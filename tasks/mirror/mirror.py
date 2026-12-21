@@ -352,7 +352,9 @@ class Mirror:
                     break
                 retry()
                 # 楼层未知且本层尚未识别失败才尝试；失败后不再重试，等进入新的层（卡包页）再识别。
+                floor_checked = False
                 if self.floor == 0 and not self.floor_detect_failed:
+                    floor_checked = True
                     self.floor = get_floor(self.floor)
                     self.floor_detect_failed = self.floor == 0
                     self.mirror_map.refresh_floor(self.floor)
@@ -360,8 +362,9 @@ class Mirror:
                 if cfg.floor_3_exit and self.floor >= 4:
                     continue
 
-                while auto.take_screenshot() is None:
-                    continue
+                if floor_checked:
+                    while auto.take_screenshot() is None:
+                        continue
                 if auto.find_element("mirror/road_in_mir/legend_assets.png"):
                     _, elapsed = self._time_call(self.search_road)
                     self.find_road_total_time += elapsed
@@ -1462,6 +1465,15 @@ class Mirror:
                     "mirror/road_in_mir/acquire_ego_gift_card.png",
                     find_type="image_with_multiple_targets",
                 )
+                def _analyze_gift_card(bbox) -> tuple[bool, bool]:
+                    texts = auto.get_text_from_screenshot(bbox) or []
+                    joined = " ".join(str(t) for t in texts).lower()
+                    is_white = (not cfg.not_skip_whitegossypium) and (
+                        "白棉花" in joined or ("white" in joined and "gossypium" in joined)
+                    )
+                    is_owned = ("已持有" in joined) or ("owned" in joined)
+                    return is_white, is_owned
+
                 my_list = []
                 if len(acquire_card) == 2:
                     gift_candidates = []
@@ -1472,12 +1484,9 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
-                            ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
-                            if isinstance(ocr_result, list):
-                                if len(ocr_result) >= 2:
-                                    continue
-                        is_owned = bool(auto.find_language_text("已持有", "Owned", bbox))
+                        is_white, is_owned = _analyze_gift_card(bbox)
+                        if is_white:
+                            continue
                         gift_candidates.append((is_owned, button))
 
                     if gift_candidates:
@@ -1537,11 +1546,9 @@ class Mirror:
                             button[0] + 450 * my_scale,
                             button[1] + 350 * my_scale,
                         )
-                        if not cfg.not_skip_whitegossypium:
-                            ocr_result = auto.find_language_text("白棉花", ["white", "gossypium"], bbox)
-                            if ocr_result:
-                                continue
-                        is_owned = bool(auto.find_language_text("已持有", "Owned", bbox))
+                        is_white, is_owned = _analyze_gift_card(bbox)
+                        if is_white:
+                            continue
                         gift_candidate = (is_owned, button)
                         if auto.find_element(
                             f"mirror/road_in_mir/acquire_ego_gift/{self.system}.png",

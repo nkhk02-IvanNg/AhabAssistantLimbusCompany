@@ -11,6 +11,13 @@ from utils.path_manager import path_manager
 
 
 class ImageUtils:
+    _existing_paths_cache: dict[tuple[str, tuple[str, ...], str | None, str | None], tuple[str, ...]] = {}
+
+    @staticmethod
+    def clear_path_cache() -> None:
+        """清除模板路径解析缓存。"""
+        ImageUtils._existing_paths_cache.clear()
+
     @staticmethod
     def _find_image_path(image_path):
         for path in path_manager.pic_path:
@@ -79,6 +86,15 @@ class ImageUtils:
     @staticmethod
     def existing_image_paths(image_path):
         """返回当前有效路径中存在该图片的路径列表。"""
+        cache_key = (
+            image_path,
+            tuple(path_manager.pic_path),
+            path_manager.current_theme,
+            path_manager.current_language,
+        )
+        cached = ImageUtils._existing_paths_cache.get(cache_key)
+        if cached is not None:
+            return list(cached)
         paths = []
         for path in path_manager.pic_path:
             img_path = os.path.join(f"./assets/images/{path}/{image_path}")
@@ -101,6 +117,7 @@ class ImageUtils:
                 paths = en_paths
             else:
                 paths = [path for path in paths if path.endswith("/share")]
+        ImageUtils._existing_paths_cache[cache_key] = tuple(paths)
         return paths
 
     @staticmethod

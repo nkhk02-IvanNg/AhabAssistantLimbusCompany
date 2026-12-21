@@ -183,10 +183,12 @@ class ScreenShot:
     @staticmethod
     def background_screenshot(gray: bool = True) -> Image.Image:
         # 定义所有需要清理的句柄/对象，以便在任何地方发生异常时可以清理
+        hwnd = 0
         hwnd_dc = None
         mfc_dc = None
         save_dc = None
         save_bit_map = None
+        old_obj = None
 
         try:
             # 查找游戏窗口句柄
@@ -256,8 +258,11 @@ class ScreenShot:
             import win32process
 
             try:
-                _, pid = win32process.GetWindowThreadProcessId(screen.handle.hwnd)
-                os.system(f"taskkill /F /PID {pid}")
+                cur_hwnd = screen.handle.hwnd
+                if cur_hwnd:
+                    _, pid = win32process.GetWindowThreadProcessId(cur_hwnd)
+                    if pid > 0:
+                        os.system(f"taskkill /F /PID {pid}")
             except:
                 pass
             from tasks.base.script_task_scheme import init_game
@@ -291,7 +296,7 @@ class ScreenShot:
 
         finally:
             # === 资源清理 (无论是否发生异常，都必须执行) ===
-            if save_dc and save_bit_map:
+            if save_dc and old_obj is not None:
                 # 关键：将旧对象选回DC，才能安全删除位图和DC
                 save_dc.SelectObject(old_obj)
 

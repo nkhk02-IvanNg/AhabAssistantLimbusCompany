@@ -686,6 +686,16 @@ class BackgroundInput(WinAbstractInput, metaclass=SingletonMeta):
 class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     """基于隐身穿透窗口对齐的后台输入方式：不移动物理鼠标、不抢前台焦点、不闪烁遮挡。"""
 
+    _border_offset_cache: tuple[int, tuple[int, int]] | None = None
+
+    def _get_border_offset(self, hwnd: int) -> tuple[int, int]:
+        cached = self._border_offset_cache
+        if cached is not None and cached[0] == hwnd:
+            return cached[1]
+        offset = screen.handle.client_to_window(0, 0)
+        self._border_offset_cache = (hwnd, offset)
+        return offset
+
     def set_pause(self) -> None:
         super().set_pause()
         if self.is_pause and screen.handle.isStealthBackground:
@@ -715,6 +725,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self.restore_time = time()
             sleep(0.1)
         if announced:
+            self._border_offset_cache = None
             if not screen.handle.isMinimized:
                 screen.handle.sync_user_resting_pos()
             self.restore_time = time()
@@ -738,17 +749,20 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         else:
             win32gui.SendMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
 
-    def _hold_aligned(self, x: int, y: int, duration: float) -> None:
+    def _hold_aligned(self, x: int, y: int, duration: float, *, abort_on_active: bool = False) -> bool:
         if duration <= 0:
-            return
+            return not (abort_on_active and screen.handle.isActive)
         end_time = perf_counter() + duration
         last_cursor = self.get_mouse_position()
         while perf_counter() < end_time:
+            if abort_on_active and screen.handle.isActive:
+                return False
             cur_cursor = self.get_mouse_position()
             if cur_cursor != last_cursor:
                 self._set_window_pos(x, y)
                 last_cursor = cur_cursor
             sleep(0.005)
+        return True
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
         """绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时自动保持可见且不打扰。"""
@@ -937,15 +951,16 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     ) -> tuple[int, int]:
         """将窗口基于客户区左上角的指定位置无激活地对齐到当前物理鼠标下方。"""
         hwnd = screen.handle.hwnd
+        if not hwnd:
+            return (0, 0)
         if isinstance(x_or_pos, tuple):
             x, y = x_or_pos
         else:
             x = x_or_pos
-        original_rect = screen.handle.rect()
         mouse_pos = self.get_mouse_position()
         x = int(x)
         y = int(y)
-        dx, dy = screen.handle.client_to_window(0, 0)
+        dx, dy = self._get_border_offset(hwnd)
         try:
             win32gui.SetWindowPos(
                 hwnd,
@@ -962,7 +977,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         except Exception as e:
             log.error(f"窗口移动点击时移动窗口失败: {e}")
 
-        return original_rect[:2]
+        return (0, 0)
 
     def set_active(self):
         """将游戏窗口设置为逻辑输入焦点以让 Unity 接受输入事件（不抢占系统前台焦点）。"""
@@ -1057,22 +1072,34 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         x, y = int(x), int(y)
         msg = f"点击位置:({x},{y})"
         log.debug(msg, stacklevel=2)
-        hold_duration = max(0.045, float(cfg.config.mouse_down_duration or 0.045))
+        hold_duration = max(0.04, float(cfg.config.mouse_down_duration or 0.045))
         self._wait_until_background()
         self._ensure_stealth()
+        pressed = False
         try:
-            for _ in range(times):
+            self.set_active()
+            for i in range(times):
+                if screen.handle.isActive:
+                    break
                 self._set_window_pos(x, y)
-                self.set_active()
                 self._send_mouse_move(x, y, 0)
-                self._hold_aligned(x, y, 0.02)
+                if not self._hold_aligned(x, y, 0.015 if i == 0 else 0.01, abort_on_active=True):
+                    break
                 self._set_window_pos(x, y)
                 self.mouse_down(x, y)
-                self._hold_aligned(x, y, hold_duration)
-                self._set_window_pos(x, y)
+                pressed = True
+                aborted = not self._hold_aligned(x, y, hold_duration, abort_on_active=True)
+                if not aborted and not screen.handle.isActive:
+                    self._set_window_pos(x, y)
                 self.mouse_up(x, y)
-                self._hold_aligned(x, y, 0.04)
+                pressed = False
+                if aborted:
+                    break
+                if not self._hold_aligned(x, y, 0.02, abort_on_active=True):
+                    break
         finally:
+            if pressed:
+                self.mouse_up(x, y)
             self._park_window()
         self.wait_pause()
         return True
