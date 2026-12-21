@@ -69,12 +69,12 @@ class Shop:
         self.first_gift_enhance = False
         self._current_fuse_keyword: str | None = None
 
-    def _wait_shop_ready(self, max_wait: float = 2.5) -> None:
+    def _wait_shop_ready(self, max_wait: float = 1.8) -> None:
         """刷新商店后短等并轮询就绪，替代固定 3 秒死等。"""
-        sleep(0.8)
+        sleep(0.45)
         deadline = time.monotonic() + max_wait
-        for _ in range(3):
-            if auto.take_screenshot() is not None:
+        for _ in range(4):
+            if auto.take_screenshot(interval=0.25) is not None:
                 if auto.find_element("mirror/shop/shop_coins_assets.png") and not auto.find_element(
                     "base/waiting_assets.png"
                 ):
@@ -123,10 +123,10 @@ class Shop:
 
         def re_sort_points(points):
             commodity_every_line = 4
-            coins_point = auto.find_element("mirror/shop/shop_coins_assets.png", take_screenshot=True)
+            coins_point = auto.find_element("mirror/shop/shop_coins_assets.png")
             scale = cfg.set_win_size / 1440
             if not coins_point or not points:
-                auto.mouse_click_blank(times=3)
+                auto.mouse_click_blank(times=1)
                 coins_point = auto.find_element("mirror/shop/shop_coins_assets.png", take_screenshot=True)
                 if not coins_point or not points:
                     return points
@@ -978,7 +978,7 @@ class Shop:
         finally:
             self._current_fuse_keyword = None
             auto.mouse_click_blank(times=2)
-        if should_enhance_after:
+        if should_enhance_after and not self.do_not_enhance:
             log.debug("合成四级后跳过商店，执行最后一次升级饰品")
             self.enhance_gifts()
 
@@ -1075,7 +1075,7 @@ class Shop:
                 auto.mouse_click(button[0], button[1] + 200 * my_scale)
                 break
             if auto.click_element("mirror/shop/enhance_gifts_assets.png"):
-                sleep(1)
+                sleep(0.45)
                 continue
             auto.mouse_click_blank()
             loop_try_count -= 1
@@ -1370,9 +1370,10 @@ class Shop:
                 if auto.take_screenshot() is None:
                     continue
 
-                auto.mouse_click_blank(times=1)
+                if skill or heal or sell or buy or fuse or enhance:
+                    auto.mouse_click_blank(times=1)
                 if auto.click_element("mirror/shop/return_assets.png"):
-                    sleep(0.4)
+                    sleep(0.35)
 
                 if self.skill_replacement and skill is False:
                     self.replacement_skill()
@@ -1428,7 +1429,8 @@ class Shop:
 
                 break
 
-            auto.mouse_click_blank(times=3)
+            if skill or heal or sell or buy or fuse or enhance:
+                auto.mouse_click_blank(times=1)
 
             loop_count = 30
             auto.model = "clam"
@@ -1444,7 +1446,7 @@ class Shop:
                 if auto.click_element("mirror/shop/leave_shop_confirm_assets.png"):
                     continue
                 if auto.click_element("mirror/shop/leave_assets.png"):
-                    sleep(1)
+                    sleep(0.35)
                     continue
                 if auto.click_element("mirror/shop/heal_sinner/heal_sinner_return_assets.png"):
                     continue

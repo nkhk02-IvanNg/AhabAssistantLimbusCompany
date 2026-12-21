@@ -63,8 +63,13 @@ class MirrorMap:
                 auto.key_press("down")
             elif next_step == "M":
                 auto.key_press("right")
-            sleep(1)
-            return _keyboard_enter_succeeded()
+            sleep(0.25)
+            for attempt in range(4):
+                if _keyboard_enter_succeeded():
+                    return True
+                if attempt < 3:
+                    sleep(0.2)
+            return False
 
         if next_position := self._get_next_position(next_step):
             auto.mouse_click(next_position[0], next_position[1])

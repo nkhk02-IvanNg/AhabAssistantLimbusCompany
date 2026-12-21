@@ -42,6 +42,7 @@ class Battle:
         self.INIT_CHANCE = 16
         self.running = True  # 用于外部打断战斗逻辑执行
         self.defense_all_time = False
+        self.identify_keyword_turn = True
         self.fail_times = 0
         self.cur_turn = 1
         self.is_tool = is_tool
@@ -98,7 +99,7 @@ class Battle:
 
         started = last_progress = time.monotonic()
         while True:
-            if auto.take_screenshot() is None:
+            if auto.take_screenshot(interval=0.2) is None:
                 continue
 
             now = time.monotonic()
@@ -120,9 +121,9 @@ class Battle:
 
     @staticmethod
     def _update_wait_time(time: float = None, fail_flag: bool = False, total_count: int = 1):
-        MAX_WAITING = 2.0  # 最大等待时间
-        MIN_WAITING = 0.4  # 最小等待时间
-        INIT_WAITING = 1.0  # 初始等待时间
+        MAX_WAITING = 1.2  # 最大等待时间
+        MIN_WAITING = 0.25  # 最小等待时间
+        INIT_WAITING = 0.6  # 初始等待时间
         fail_adjust = 0.5
         success_adjust = -0.2
         if time is None:
@@ -185,10 +186,10 @@ class Battle:
                 log.info(f"小指良单通连续防御已执行，剩余 {defense_for_solo_state.remaining_turns} 回合")
                 if defense_for_solo_state.remaining_turns == 0:
                     log.info("本次镜牢的连续防御已完成，后续回合恢复普通战斗操作")
-            sleep(1.0)
+            sleep(0.55)
             if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                 auto.key_press("p")
-                sleep(0.5)
+                sleep(0.25)
                 auto.key_press("enter")
         elif self.defense_all_time:
             msg = "使用全员防御模式开始战斗"
@@ -200,12 +201,12 @@ class Battle:
             if self._chain_battle(prioritize_skill_3=use_prioritize_skill_3) is False:
                 msg = f"使用{mode_name}三技能的链接战失败，本场战斗改为P+Enter"
                 auto.key_press("p")
-                sleep(0.5)
+                sleep(0.25)
                 auto.key_press("enter")
-            sleep(0.8)
+            sleep(0.45)
             if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                 auto.key_press("p")
-                sleep(0.5)
+                sleep(0.25)
                 auto.key_press("enter")
         else:
             auto.key_press("p")
@@ -219,7 +220,7 @@ class Battle:
                     auto.mouse_click(pos[0], pos[1])
                     auto.click_element("battle/gear_right.png")
             else:
-                sleep(0.6)
+                sleep(0.35)
                 if not auto.find_element("battle/pause_assets.png", threshold=0.75, take_screenshot=True):
                     self.mouse_click_rate = True
                 else:
@@ -244,6 +245,7 @@ class Battle:
         waiting = self._update_wait_time()
         total_count = 0
         fail_count = 0
+        self.identify_keyword_turn = True
         in_mirror = False
         first_battle_reward = None
         event_chance = 15
@@ -258,7 +260,8 @@ class Battle:
         start_time = time.time()
 
         def perform_battle_operation() -> None:
-            nonlocal defense_for_solo_used_this_turn
+            nonlocal defense_for_solo_used_this_turn, fail_count
+            fail_count = 0
             limited_defense_succeeded = self._battle_operation(
                 first_turn=first_turn,
                 defense_first_round=defense_first_round,
@@ -307,7 +310,7 @@ class Battle:
 
             # 如果正在交战过程
             if auto.find_element("battle/pause_assets.png"):
-                sleep(min(1.8, 1.5 * waiting))  # 战斗播片中增大间隔
+                sleep(min(1.0, waiting))  # 战斗播片中缩短轮询间隔，及时感知回合结束
                 chance = self.INIT_CHANCE
                 first_turn = False
                 defense_for_solo_used_this_turn = False
@@ -441,7 +444,7 @@ class Battle:
                     perform_battle_operation()
                     chance = self.INIT_CHANCE
                     waiting = self._update_wait_time(waiting, False, total_count)
-                    sleep(0.6)
+                    sleep(0.35)
                     if not auto.find_element("battle/pause_assets.png", take_screenshot=True):
                         self.mouse_click_rate = True
                     continue
@@ -510,21 +513,12 @@ class Battle:
                 if infinite_battle:
                     continue
                 break
-            if not self.is_tool:
-                # 点击中心以跳过播报员播报加速结算动画
-                random_number = random.randint(-10, 10)
-                width = int(cfg.set_win_size * 16 / 9)
-                height = cfg.set_win_size
-                center_x = width // 2
-                center_y = height // 2
-                auto.mouse_click(center_x - random_number, center_y + random_number, times=1)
-                sleep(0.15)
 
             # 战斗结束，进入结算页面
             if auto.find_element("battle/battle_finish_confirm_assets.png") or auto.find_element(
                 "mirror/claim_reward/battle_statistics_assets.png"
             ):
-                sleep(1)
+                sleep(0.35)
                 if auto.click_element("base/leave_up_assets.png"):
                     auto.click_element("base/leave_up_confirm_assets.png")
                     continue
@@ -556,6 +550,16 @@ class Battle:
                     continue
                 break
 
+            if not self.is_tool and not first_turn and chance % 2 == 0:
+                # 仅在已进入后续回合且未检测到退战界面时隔帧点中心加速播报跳过
+                random_number = random.randint(-10, 10)
+                width = int(cfg.set_win_size * 16 / 9)
+                height = cfg.set_win_size
+                center_x = width // 2
+                center_y = height // 2
+                auto.mouse_click(center_x - random_number, center_y + random_number, times=1)
+                sleep(0.08)
+
             # 如果交战过程误触，导致战斗暂停
             if auto.click_element("battle/continue_assets.png"):
                 continue
@@ -575,6 +579,7 @@ class Battle:
                 break
 
         self.defense_all_time = False
+        self.identify_keyword_turn = True
 
         if total_count == 0:
             match_success_rate = 100

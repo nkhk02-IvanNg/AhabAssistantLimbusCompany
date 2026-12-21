@@ -1,4 +1,4 @@
-from time import sleep
+from time import monotonic, sleep
 
 import numpy as np
 
@@ -40,8 +40,16 @@ def get_floor(previous_floor=0, setting_assets="mirror/road_in_mir/setting_asset
     setting_button = auto.find_element(setting_assets, take_screenshot=True)
     if setting_button:
         auto.mouse_action_with_pos(setting_button)
-        sleep(1)  # 等待楼层设置面板展开
-        if auto.find_element("mirror/road_in_mir/to_window_assets.png", threshold=0.75, take_screenshot=True):
+        panel_ready = False
+        deadline = monotonic() + 1.2
+        sleep(0.25)
+        while monotonic() < deadline:
+            if auto.take_screenshot(interval=0.2) is not None and auto.find_element(
+                "mirror/road_in_mir/to_window_assets.png", threshold=0.75
+            ):
+                panel_ready = True
+                break
+        if panel_ready:
             clear_regions = auto.find_regions_by_color(
                 FLOOR_BAND_ROI,
                 min_area=FLOOR_CLEAR_MIN_AREA,
@@ -56,7 +64,13 @@ def get_floor(previous_floor=0, setting_assets="mirror/road_in_mir/setting_asset
                         f"实际识别为 {current_floor}，使用识别结果继续"
                     )
         auto.mouse_click_blank()
-        sleep(1)  # 等待设置窗口关闭
+        close_deadline = monotonic() + 0.8
+        sleep(0.25)
+        while monotonic() < close_deadline:
+            if auto.take_screenshot(interval=0.2) is not None and not auto.find_element(
+                "mirror/road_in_mir/to_window_assets.png", threshold=0.75
+            ):
+                break
     if current_floor == 0:
         log.error("楼层识别异常：未能确认当前楼层，标记为 0（未知）")
     else:

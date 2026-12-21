@@ -236,6 +236,8 @@ class Mirror:
             make_enkephalin_module()
 
         main_loop_count = self.LOOP_COUNT
+        last_main_loop_count = main_loop_count
+        miss_streak = 0
         back_menu_count = 0
         theme_pack_active = False  # 同一卡包页选包重试时，不重复识别和重新计时。
         preparing = False  # 新镜牢的准备过程不计入某一层的耗时。
@@ -245,6 +247,11 @@ class Mirror:
         )
         # 未到达奖励页不会停止
         while True:
+            if main_loop_count < last_main_loop_count:
+                miss_streak += 1
+            else:
+                miss_streak = 0
+            last_main_loop_count = main_loop_count
             if main_loop_count >= 50:
                 auto.model = "clam"  # 防止函数内修改后未还原
             # 自动截图
@@ -302,7 +309,12 @@ class Mirror:
             if auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png"):
                 new_floor = not theme_pack_active or preparing
                 if new_floor:
-                    sleep(2)  # 等待主题包页面加载完成再打开楼层设置
+                    setting_deadline = time.monotonic() + 1.2
+                    while time.monotonic() < setting_deadline:
+                        if auto.find_element("mirror/theme_pack/theme_pack_setting_assets.png"):
+                            break
+                        sleep(0.2)
+                        auto.take_screenshot(interval=0.2)
                     previous_floor = self.floor
                     self.floor = get_floor(self.floor, "mirror/theme_pack/theme_pack_setting_assets.png")
                     self.floor_detect_failed = self.floor == 0
@@ -441,11 +453,11 @@ class Mirror:
             ):
                 self._fight()
                 continue
-            elif battle.identify_keyword_turn and self.LOOP_COUNT - main_loop_count < 5:
+            elif battle.identify_keyword_turn and miss_streak < 3:
                 if auto.find_element("battle/turn_assets.png") or auto.find_element("battle/in_mirror_assets.png"):
                     self._fight()
                     continue
-            else:
+            elif miss_streak >= 3 or not battle.identify_keyword_turn:
                 turn_bbox = ImageUtils.get_bbox(ImageUtils.load_image("battle/turn_assets.png"))
                 turn_ocr_result = auto.find_text_element("turn", turn_bbox)
                 if turn_ocr_result is not False:
@@ -544,8 +556,9 @@ class Mirror:
                     auto.mouse_click(back_button[0], back_button[1])
                 continue
 
-            # 防卡死
-            auto.mouse_click_blank()
+            # 防卡死（window_move 模式下仅周期性点空白，避免过渡帧无效移动窗口）
+            if cfg.win_input_type != "window_move" or miss_streak % 5 == 4:
+                auto.mouse_click_blank()
             retry()
             main_loop_count -= 1
             if main_loop_count % 10 == 0:
@@ -1584,41 +1597,29 @@ class Mirror:
                         min(select_bbox[3] + 100, cfg.set_win_size),  # 确保右下角 y 坐标不大于 图片高
                     )
                 if auto.find_text_element(["0/1", "01", "1/1", "11", "1/2", "12", "/1"], my_crop=select_bbox):
-                    for gift in my_list[:1]:
-                        auto.mouse_click(gift[0], gift[1])
-                        sleep(cfg.mouse_action_interval)
-                    auto.click_element(
-                        "mirror/road_in_mir/acquire_ego_gift_select_assets.png",
-                        model="normal",
-                    )
-                    time.sleep(2)
-                    if retry() is False:
-                        return False
-                    return
+                    pick_limit = 1
                 elif auto.find_text_element(["0/2", "02", "2/2", "22", "/2"], my_crop=select_bbox):
-                    for gift in my_list[:2]:
-                        auto.mouse_click(gift[0], gift[1])
-                        sleep(cfg.mouse_action_interval)
-                    auto.click_element(
-                        "mirror/road_in_mir/acquire_ego_gift_select_assets.png",
-                        model="normal",
-                    )
-                    time.sleep(2)
-                    if retry() is False:
-                        return False
-                    return
+                    pick_limit = 2
                 else:
-                    for gift in my_list:
-                        auto.mouse_click(gift[0], gift[1])
-                        sleep(cfg.mouse_action_interval)
-                    auto.click_element(
-                        "mirror/road_in_mir/acquire_ego_gift_select_assets.png",
-                        model="normal",
-                    )
-                    time.sleep(2)
-                    if retry() is False:
-                        return False
-                    return
+                    pick_limit = len(my_list)
+                for gift in my_list[:pick_limit]:
+                    auto.mouse_click(gift[0], gift[1])
+                    sleep(cfg.mouse_action_interval)
+                auto.click_element(
+                    "mirror/road_in_mir/acquire_ego_gift_select_assets.png",
+                    model="normal",
+                )
+                sleep(0.35)
+                confirm_deadline = time.monotonic() + 1.2
+                while time.monotonic() < confirm_deadline:
+                    if auto.take_screenshot(interval=0.25) is None:
+                        continue
+                    auto.click_element("mirror/road_in_mir/ego_gift_get_confirm_assets.png")
+                    if not auto.find_element("mirror/road_in_mir/acquire_ego_gift_card.png"):
+                        break
+                if retry() is False:
+                    return False
+                return
 
             except Exception as e:
                 log.error(e)

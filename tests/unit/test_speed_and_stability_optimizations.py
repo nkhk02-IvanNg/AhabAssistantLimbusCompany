@@ -1,4 +1,4 @@
-"""Unit tests for speed and stability optimizations (V1.6.2.8)."""
+"""Unit tests for speed and stability optimizations (V1.6.2.8 - V1.6.2.9)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from module.automation.screenshot import ScreenShot
 from module.config import TeamSetting, cfg
 from tasks.base import retry as retry_mod
 from tasks.battle.battle import Battle
+from tasks.mirror import search_road as search_road_mod
+from tasks.mirror import select_theme_pack as select_pack_mod
 from tasks.mirror.in_shop import Shop
 from utils.image_utils import ImageUtils
 from utils.path_manager import path_manager
@@ -302,3 +304,144 @@ def test_shop_enter_fuse_reuses_same_keyword_and_reenters_on_change(monkeypatch)
     fake_auto.mouse_click_blank.assert_called_once_with(times=2)
     clicked_targets = [c.args[0] for c in fake_auto.click_element.call_args_list]
     assert "mirror/shop/keyword/keyword_tremor.png" in clicked_targets
+
+
+def test_retry_uses_1500ms_freshness_threshold(monkeypatch) -> None:
+    screenshot = Image.new("L", (400, 300), color=0)
+    is_fresh = MagicMock(return_value=True)
+    fake_auto = SimpleNamespace(
+        screenshot=screenshot,
+        take_screenshot=MagicMock(return_value=screenshot),
+        is_screenshot_fresh=is_fresh,
+        get_restore_time=lambda: 0,
+        find_element=MagicMock(return_value=None),
+        click_element=MagicMock(return_value=False),
+        mouse_click=MagicMock(),
+        mouse_to_blank=MagicMock(),
+    )
+    monkeypatch.setattr(retry_mod, "auto", fake_auto)
+    monkeypatch.setattr(retry_mod, "check_times", lambda _st: False)
+    monkeypatch.setattr(retry_mod, "ensure_simulator_game_started", lambda: False)
+    monkeypatch.setattr(retry_mod.screen, "handle", SimpleNamespace(hwnd=111))
+
+    retry_mod.retry()
+    is_fresh.assert_called_once_with(max_age=1.5)
+
+
+def test_fight_resets_identify_keyword_turn_and_avoids_pre_exit_center_click(monkeypatch) -> None:
+    battle = Battle()
+    battle.identify_keyword_turn = False
+    battle.is_tool = False
+
+    battle_mod = importlib.import_module("tasks.battle.battle")
+    seen_targets: list[str] = []
+
+    def fake_find(target, **_kw):
+        seen_targets.append(target)
+        # Keep line 292 legend early-return inactive; hit acquire_ego_gift_card at line 550
+        # so the loop runs past the old pre-exit center-click site.
+        if target == "mirror/road_in_mir/acquire_ego_gift_card.png":
+            return (50, 50)
+        return None
+
+    fake_auto = SimpleNamespace(
+        model="clam",
+        screenshot=np.zeros((10, 10), dtype=np.uint8),
+        take_screenshot=MagicMock(return_value=np.zeros((10, 10), dtype=np.uint8)),
+        get_restore_time=MagicMock(return_value=None),
+        find_element=MagicMock(side_effect=fake_find),
+        click_element=MagicMock(return_value=False),
+        find_language_text=MagicMock(return_value=False),
+        mouse_click=MagicMock(),
+        mouse_to_blank=MagicMock(),
+    )
+    monkeypatch.setattr(battle_mod, "auto", fake_auto)
+    monkeypatch.setattr(battle_mod, "retry", lambda: True)
+    monkeypatch.setattr(battle_mod, "sleep", lambda _t: None)
+
+    battle.fight()
+    assert battle.identify_keyword_turn is True
+    assert "battle/more_information_assets.png" in seen_targets
+    fake_auto.mouse_click.assert_not_called()
+
+
+def test_select_theme_pack_waits_for_banner_and_aborts_stuck_drag_early(monkeypatch) -> None:
+    state = {"packs": [(100, 100), (900, 100)], "cleared": False}
+
+    def fake_find(target, **_kw):
+        if target == "mirror/theme_pack/theme_pack_features.png":
+            return list(state["packs"])
+        if target == "mirror/theme_pack/normal_assets.png":
+            return (200, 50) if state["cleared"] else None
+        if target == "mirror/theme_pack/hard_assets.png":
+            return None
+        if target == "mirror/theme_pack/feature_theme_pack_assets.png":
+            return (200, 80)
+        return None
+
+    fake_auto = SimpleNamespace(
+        find_element=MagicMock(side_effect=fake_find),
+        take_screenshot=MagicMock(return_value=np.zeros((10, 10), dtype=np.uint8)),
+        mouse_drag_down=MagicMock(),
+    )
+    clock = {"now": 10.0}
+    monkeypatch.setattr(select_pack_mod, "auto", fake_auto)
+    monkeypatch.setattr(select_pack_mod, "sleep", lambda _t: None)
+    monkeypatch.setattr(select_pack_mod, "monotonic", lambda: clock["now"])
+
+    # Blocked by banner: only 2 packs visible -> returns None while within deadline.
+    assert select_pack_mod._find_ready_theme_packs(20.0) is None
+
+    # Banner clears: 3 packs + difficulty visible -> ready immediately.
+    state["packs"] = [(100, 100), (400, 100), (900, 100)]
+    state["cleared"] = True
+    ready = select_pack_mod._find_ready_theme_packs(20.0)
+    assert ready is not None and len(ready) == 3
+
+    # Stuck drag with >=3 packs and header still visible aborts at ~1.25s rather than waiting 4.5s.
+    def advance_clock(**_kw):
+        clock["now"] += 0.35
+        return np.zeros((10, 10), dtype=np.uint8)
+
+    fake_auto.take_screenshot = MagicMock(side_effect=advance_clock)
+    assert select_pack_mod._drag_select_pack((400, 100), timeout=4.5, interval=0.25) is False
+    assert clock["now"] < 12.0
+
+
+def test_search_road_keyboard_enter_polls_fast(monkeypatch) -> None:
+    attempts = {"count": 0}
+
+    def fake_click(target, **_kw):
+        attempts["count"] += 1
+        return target == "mirror/road_in_mir/enter_assets.png" and attempts["count"] == 2
+
+    fake_auto = SimpleNamespace(
+        key_press=MagicMock(),
+        click_element=MagicMock(side_effect=fake_click),
+    )
+    monkeypatch.setattr(search_road_mod, "auto", fake_auto)
+    monkeypatch.setattr(search_road_mod, "sleep", lambda _t: None)
+    monkeypatch.setattr(search_road_mod.cfg, "mirror_keyboard_navigation", True)
+
+    road_map = search_road_mod.MirrorMap()
+    assert road_map.enter_next_node("U") is True
+    fake_auto.key_press.assert_called_once_with("up")
+    assert attempts["count"] == 2
+
+
+def test_shop_fuse_gift_skips_enhance_when_do_not_enhance_enabled(monkeypatch) -> None:
+    setting = TeamSetting()
+    setting.do_not_enhance = True
+    setting.after_level_IV = True
+    setting.after_level_IV_select = 3
+    shop = Shop(setting)
+    shop.fuse_IV = True
+    shop.fuse_switch = False
+    shop.fuse_aggressive_switch = False
+    shop.enhance_gifts = MagicMock()
+
+    fake_auto = SimpleNamespace(mouse_click_blank=MagicMock())
+    monkeypatch.setattr("tasks.mirror.in_shop.auto", fake_auto)
+
+    shop.fuse_gift()
+    shop.enhance_gifts.assert_not_called()

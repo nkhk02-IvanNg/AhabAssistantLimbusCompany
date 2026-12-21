@@ -241,7 +241,7 @@ def retry(reuse_screenshot: bool = True):
             start_time = max(start_time, auto.get_restore_time())
         if check_times(start_time):
             return False
-        if first_iter and reuse_screenshot and auto.is_screenshot_fresh(max_age=0.6):
+        if first_iter and reuse_screenshot and auto.is_screenshot_fresh(max_age=1.5):
             pass
         elif auto.take_screenshot() is None:
             first_iter = False

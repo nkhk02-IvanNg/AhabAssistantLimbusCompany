@@ -8,19 +8,22 @@ from tasks.base.back_init_menu import back_init_menu
 from utils.path_manager import path_manager
 
 
-def _drag_select_pack(pack, *, timeout: float = 6.0, interval: float = 0.5) -> bool:
+def _drag_select_pack(pack, *, timeout: float = 4.5, interval: float = 0.25) -> bool:
     # 模板 theme_pack_features.png 匹配的是卡包右上角的放大镜按钮，
     # 直接从放大镜中心按下容易误触打开卡包详情弹窗，改为从卡包正中偏下位置拖入卡槽。
     scale = cfg.set_win_size / 1080
     drag_x = max(0, int(pack[0] - 80 * scale))
     drag_y = max(0, int(pack[1] + 140 * scale))
-    # 拖拽一次，连续三次截图均未识别到卡包及选包页标志且识别到后续页面，才返回 True。
+    # 拖拽一次，连续两次截图均未识别到卡包及选包页标志且识别到后续页面，才返回 True；
+    # 若 1.25s 后卡包页与 >=3 个卡包仍完整停留在原地，则提前结束等待并触发重试。
     auto.mouse_drag_down(drag_x, drag_y)
-    deadline = monotonic() + timeout
+    started = monotonic()
+    deadline = started + timeout
     confirmed_frames = 0
     while monotonic() < deadline:
         screenshot = auto.take_screenshot(interval=interval)
-        if monotonic() >= deadline:
+        now = monotonic()
+        if now >= deadline:
             break
         if screenshot is None:
             confirmed_frames = 0
@@ -28,9 +31,13 @@ def _drag_select_pack(pack, *, timeout: float = 6.0, interval: float = 0.5) -> b
             packs = auto.find_element(
                 "mirror/theme_pack/theme_pack_features.png", find_type="image_with_multiple_targets"
             )
+            in_pack_page = bool(auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png"))
+            if packs and len(packs) >= 3 and in_pack_page and (now - started) >= 1.25:
+                log.info("拖拽选包后卡包页仍停留在原地，提前重试")
+                return False
             selected = (
                 not packs
-                and not auto.find_element("mirror/theme_pack/feature_theme_pack_assets.png")
+                and not in_pack_page
                 and (
                     auto.find_element("mirror/road_in_mir/legend_assets.png")
                     or auto.find_element("mirror/road_in_mir/event_effect_button.png", threshold=0.75)
@@ -38,11 +45,35 @@ def _drag_select_pack(pack, *, timeout: float = 6.0, interval: float = 0.5) -> b
                 )
             )
             confirmed_frames = confirmed_frames + 1 if selected else 0
-            if confirmed_frames >= 3:
+            if confirmed_frames >= 2:
                 return True
         sleep(min(interval, max(0, deadline - monotonic())))
     log.info("未能确认卡包选择成功，重试")
     return False
+
+
+def _theme_packs_banner_cleared() -> bool:
+    """进层横幅彻底退场时，顶部难度切换按钮也会一并恢复可见。"""
+    return bool(
+        auto.find_element("mirror/theme_pack/normal_assets.png")
+        or auto.find_element("mirror/theme_pack/hard_assets.png")
+    )
+
+
+def _find_ready_theme_packs(banner_deadline: float):
+    """获取当前可见主题包；若进层横幅仍遮挡中间区域且未超时，返回 None 等待下一帧。"""
+    packs = auto.find_element(
+        "mirror/theme_pack/theme_pack_features.png",
+        find_type="image_with_multiple_targets",
+        take_screenshot=True,
+    )
+    if not packs:
+        return None
+    if monotonic() < banner_deadline and (len(packs) < 3 or not _theme_packs_banner_cleared()):
+        log.debug(f"仅识别到 {len(packs)} 个主题包或进层横幅未退场，继续等待...")
+        sleep(0.35)
+        return None
+    return packs
 
 
 def get_theme_pack_difficulty():
@@ -63,8 +94,14 @@ def switch_theme_pack_difficulty(hard_mode=False):
     if not auto.click_element(f"mirror/theme_pack/{current}_assets.png"):
         log.info("无法确认当前镜牢主题包难度，继续选择主题包")
         return
-    sleep(2)  # 等待难度切换动画结束及主题包重新加载
-    switched = get_theme_pack_difficulty()
+    sleep(0.5)  # 短等后轮询难度切换完成
+    switched = None
+    deadline = monotonic() + 1.8
+    while monotonic() < deadline:
+        switched = get_theme_pack_difficulty()
+        if switched == target:
+            break
+        sleep(0.25)
     log.info(f"镜牢主题包难度切换{'成功' if switched == target else '失败'}: {current} -> {switched}")
 
 
@@ -95,7 +132,7 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
     unknown_weight = int(theme_pack_list_zh.get("未知", theme_pack_list_en.get("unknown", -5)))
     refresh_times = 3
     drag_failures = 0
-    banner_wait_count = 0
+    banner_wait_deadline = monotonic() + 9.0
     if auto.find_element("mirror/road_in_mir/legend_assets.png", take_screenshot=True):
         return
     while True:
@@ -104,16 +141,9 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
             continue
 
         try:
+            all_theme_pack = _find_ready_theme_packs(banner_wait_deadline)
             if floor == 5 and cfg.select_event_pack:
-                if all_theme_pack := auto.find_element(
-                    "mirror/theme_pack/theme_pack_features.png",
-                    find_type="image_with_multiple_targets",
-                ):
-                    if len(all_theme_pack) < 3 and banner_wait_count < 4:
-                        banner_wait_count += 1
-                        log.debug(f"仅识别到 {len(all_theme_pack)} 个主题包，等待进层动画结束...")
-                        sleep(1)
-                        continue
+                if all_theme_pack:
                     all_theme_pack.sort(key=lambda pos: (pos[0], pos[1]))
                     log.debug(f"选择卡包: {all_theme_pack[0]}")
                     if not _drag_select_pack(all_theme_pack[0]):
@@ -126,16 +156,7 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
                     return
             weight_list = []
             pack_name = []
-            if all_theme_pack := auto.find_element(
-                "mirror/theme_pack/theme_pack_features.png",
-                find_type="image_with_multiple_targets",
-                take_screenshot=True,
-            ):
-                if len(all_theme_pack) < 3 and banner_wait_count < 4:
-                    banner_wait_count += 1
-                    log.debug(f"仅识别到 {len(all_theme_pack)} 个主题包，等待进层动画结束...")
-                    sleep(1)
-                    continue
+            if all_theme_pack:
                 if floor == 5 and cfg.skip_event_pack:
                     all_theme_pack.sort(key=lambda pos: (pos[0], pos[1]))
                     all_theme_pack.pop(0)  # 删除最左边的卡包
@@ -184,7 +205,7 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
         if refresh_times >= 0 and auto.click_element("mirror/theme_pack/refresh_assets.png"):
             refresh_times -= 1
             auto.mouse_to_blank()
-            sleep(1)
+            sleep(0.45)
             continue
         if refresh_times >= 0 and loop_count < 15:
             auto.mouse_to_blank(move_back=False)
