@@ -8,18 +8,20 @@ from tasks.base.back_init_menu import back_init_menu
 from utils.path_manager import path_manager
 
 
-def _drag_select_pack(pack, *, timeout: float = 4.5, interval: float = 0.25) -> bool:
+def _drag_select_pack(pack, *, timeout: float = 10.0, interval: float = 0.25) -> bool:
     # 模板 theme_pack_features.png 匹配的是卡包右上角的放大镜按钮，
     # 直接从放大镜中心按下容易误触打开卡包详情弹窗，改为从卡包正中偏下位置拖入卡槽。
     scale = cfg.set_win_size / 1080
     drag_x = max(0, int(pack[0] - 80 * scale))
     drag_y = max(0, int(pack[1] + 140 * scale))
-    # 拖拽一次，连续两次截图均未识别到卡包及选包页标志且识别到后续页面，才返回 True；
-    # 若 1.25s 后卡包页与 >=3 个卡包仍完整停留在原地，则提前结束等待并触发重试。
+    # 拖拽一次，连续两次截图均未识别到卡包及选包页标志且识别到后续页面，才提前返回 True；
+    # 若 1.25s 后卡包页与 >=3 个卡包仍完整停留在原地，则提前结束等待并触发重试；
+    # 若选包页已连续退场 >=4 帧但因进层加载动画超长导致后续界面尚未淡入，超时后仍确认选包已生效。
     auto.mouse_drag_down(drag_x, drag_y)
     started = monotonic()
     deadline = started + timeout
     confirmed_frames = 0
+    off_pack_frames = 0
     while monotonic() < deadline:
         screenshot = auto.take_screenshot(interval=interval)
         now = monotonic()
@@ -35,6 +37,7 @@ def _drag_select_pack(pack, *, timeout: float = 4.5, interval: float = 0.25) -> 
             if packs and len(packs) >= 3 and in_pack_page and (now - started) >= 1.25:
                 log.info("拖拽选包后卡包页仍停留在原地，提前重试")
                 return False
+            off_pack_frames = off_pack_frames + 1 if (not packs and not in_pack_page) else 0
             selected = (
                 not packs
                 and not in_pack_page
@@ -48,6 +51,9 @@ def _drag_select_pack(pack, *, timeout: float = 4.5, interval: float = 0.25) -> 
             if confirmed_frames >= 2:
                 return True
         sleep(min(interval, max(0, deadline - monotonic())))
+    if off_pack_frames >= 4:
+        log.info("卡包页已连续退场（进层动画加载中），确认选包成功")
+        return True
     log.info("未能确认卡包选择成功，重试")
     return False
 
@@ -139,6 +145,8 @@ def select_theme_pack(hard_mode=False, floor=None, team_num=None, use_custom_the
         # 自动截图
         if auto.take_screenshot() is None:
             continue
+        if auto.find_element("mirror/road_in_mir/legend_assets.png"):
+            return
 
         try:
             all_theme_pack = _find_ready_theme_packs(banner_wait_deadline)

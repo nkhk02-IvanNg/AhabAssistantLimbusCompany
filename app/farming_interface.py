@@ -519,7 +519,8 @@ class FarmingInterfaceLeft(QWidget):
         self.pause_resume_button.setVisible(False)
         self.preview_button = NormalTextButton("实时预览小窗", "game_preview", 0)
         self.preview_button.clicked.connect(self.open_game_preview)
-        self.preview_button.button.setMinimumHeight(36)
+        self.preview_button.setFixedHeight(48)
+        self.preview_button.button.setMinimumSize(140, 38)
         self._game_preview = None
         scale_factor = QApplication.primaryScreen().logicalDotsPerInch() / 96  # Windows 标准 DPI 是 96
         font_size = min(14, int(14 / scale_factor))
@@ -805,13 +806,18 @@ class FarmingInterfaceLeft(QWidget):
         self.sync_pause_resume_button()
 
     def open_game_preview(self):
-        from app.widget.game_preview import GamePreviewWindow
+        try:
+            from app.widget.game_preview import GamePreviewWindow
 
-        if self._game_preview is None:
-            self._game_preview = GamePreviewWindow()
-        self._game_preview.show()
-        self._game_preview.raise_()
-        self._game_preview.activateWindow()
+            first_open = self._game_preview is None
+            if first_open:
+                self._game_preview = GamePreviewWindow()
+            if first_open or not self._game_preview.isVisible():
+                self._game_preview.ensure_visible_near(self.window())
+            self._game_preview.bring_to_front()
+            log.info("已打开实时预览小窗")
+        except Exception as e:
+            log.exception(f"打开实时预览小窗失败: {e}")
 
     def sync_pause_resume_button(self):
         if self.link_start_button.get_text() == "Link Start!":

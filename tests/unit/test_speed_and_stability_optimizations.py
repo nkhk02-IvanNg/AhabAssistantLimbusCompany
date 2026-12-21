@@ -398,14 +398,53 @@ def test_select_theme_pack_waits_for_banner_and_aborts_stuck_drag_early(monkeypa
     ready = select_pack_mod._find_ready_theme_packs(20.0)
     assert ready is not None and len(ready) == 3
 
-    # Stuck drag with >=3 packs and header still visible aborts at ~1.25s rather than waiting 4.5s.
+    # Stuck drag with >=3 packs and header still visible aborts at ~1.25s rather than waiting 10s.
     def advance_clock(**_kw):
         clock["now"] += 0.35
         return np.zeros((10, 10), dtype=np.uint8)
 
     fake_auto.take_screenshot = MagicMock(side_effect=advance_clock)
-    assert select_pack_mod._drag_select_pack((400, 100), timeout=4.5, interval=0.25) is False
+    assert select_pack_mod._drag_select_pack((400, 100), timeout=10.0, interval=0.25) is False
     assert clock["now"] < 12.0
+
+    # Long Floor-1 transition: pack page disappears completely for >=4 frames before legend_assets fades in.
+    clock["now"] = 10.0
+    state["packs"] = []
+    state["cleared"] = False
+
+    def fake_find_off_pack(target, **_kw):
+        return None
+
+    fake_auto.find_element = MagicMock(side_effect=fake_find_off_pack)
+    assert select_pack_mod._drag_select_pack((400, 100), timeout=2.0, interval=0.25) is True
+
+
+def test_open_game_preview_centers_unminimizes_and_bumps_front(monkeypatch) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    from app.farming_interface import FarmingInterface
+
+    fi = FarmingInterface()
+    fi.resize(1080, 600)
+    fi.move(400, 180)
+    left = fi.interface_left
+
+    monkeypatch.setattr("app.widget.game_preview.win32gui.SetWindowPos", MagicMock())
+    left.open_game_preview()
+    preview = left._game_preview
+    assert preview is not None
+    assert preview.isVisible()
+
+    # Minimizing preview and clicking again must restore and re-show it.
+    preview.showMinimized()
+    app.processEvents()
+    left.open_game_preview()
+    app.processEvents()
+    assert not preview.isMinimized()
+    assert preview.isVisible()
+    preview.close()
 
 
 def test_search_road_keyboard_enter_polls_fast(monkeypatch) -> None:

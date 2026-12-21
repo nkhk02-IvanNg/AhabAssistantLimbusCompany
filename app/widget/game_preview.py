@@ -9,11 +9,13 @@ import win32gui
 import win32ui
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from module.game_and_screen import screen
+from module.logger import log
 
 _PW_CLIENTONLY_RENDERFULLCONTENT = 3
+_PW_RENDERFULLCONTENT = 2
 
 
 class GamePreviewWindow(QWidget):
@@ -52,6 +54,49 @@ class GamePreviewWindow(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(80)  # ~12.5 FPS，流畅且极低 CPU 占用
         self._timer.timeout.connect(self._refresh_frame)
+
+    def ensure_visible_near(self, anchor_widget: QWidget | None) -> None:
+        """首次展示或超出可用屏幕时，将小窗摆放到主窗口附近的可见位置。"""
+        geom = self.frameGeometry()
+        screen_obj = None
+        if anchor_widget is not None:
+            anchor_geo = anchor_widget.frameGeometry()
+            screen_obj = QApplication.screenAt(anchor_geo.center())
+            target_x = anchor_geo.center().x() - self.width() // 2
+            target_y = anchor_geo.center().y() - self.height() // 2
+        else:
+            screen_obj = QApplication.screenAt(geom.center())
+            target_x, target_y = self.x(), self.y()
+        if screen_obj is None:
+            screen_obj = QApplication.primaryScreen()
+        if screen_obj is None:
+            return
+        avail = screen_obj.availableGeometry()
+        w = min(self.width(), avail.width())
+        h = min(self.height(), avail.height())
+        if w != self.width() or h != self.height():
+            self.resize(w, h)
+        clamped_x = max(avail.left(), min(target_x, avail.right() - w + 1))
+        clamped_y = max(avail.top(), min(target_y, avail.bottom() - h + 1))
+        self.move(clamped_x, clamped_y)
+
+    def bring_to_front(self) -> None:
+        """突破 Windows 前台锁，确保预览小窗可见并置于主窗口之上。"""
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        try:
+            hwnd = int(self.winId())
+            if hwnd:
+                flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+                win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+                if not self._pinned:
+                    win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+        except Exception as exc:
+            log.debug(f"置前实时预览小窗时 Win32 调整失败: {exc}")
 
     def _toggle_pin(self, checked: bool) -> None:
         self._pinned = checked
@@ -93,9 +138,11 @@ class GamePreviewWindow(QWidget):
             old_obj = save_dc.SelectObject(save_bitmap)
             ok = windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), _PW_CLIENTONLY_RENDERFULLCONTENT)
             if not ok:
+                ok = windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), _PW_RENDERFULLCONTENT)
+            if not ok:
                 return None
             bmp_info = save_bitmap.GetInfo()
-            bmp_bytes = save_bitmap.GetBitmapBits(True)
+            bmp_bytes = bytes(save_bitmap.GetBitmapBits(True))
             img = QImage(
                 bmp_bytes,
                 bmp_info["bmWidth"],
@@ -152,7 +199,7 @@ class GamePreviewWindow(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        self._refresh_frame()
+        QTimer.singleShot(0, self._refresh_frame)
         if not self._timer.isActive():
             self._timer.start()
 
