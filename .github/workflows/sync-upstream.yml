@@ -12,6 +12,10 @@ on:
         description: "即使上游未发新版，也强制打包发布当前 Fork 最新代码"
         type: boolean
         default: true
+      skip_upstream_sync:
+        description: "跳过合并上游 main，直接打包发布当前 Fork 代码"
+        type: boolean
+        default: false
 
 jobs:
   sync:
@@ -30,6 +34,7 @@ jobs:
 
       - name: Sync with Upstream
         id: merge
+        if: ${{ inputs.skip_upstream_sync != true }}
         shell: bash
         run: |
           set -euo pipefail
@@ -60,6 +65,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORK_REPO: ${{ github.repository }}
           FORCE_RELEASE: ${{ inputs.force_release == true }}
+          SKIP_UPSTREAM_SYNC: ${{ inputs.skip_upstream_sync == true }}
         shell: bash
         run: |
           set -euo pipefail
@@ -108,11 +114,17 @@ jobs:
               if base == up_tuple and patch > max_patch_for_up:
                   max_patch_for_up = patch
 
+          skip_sync = os.environ.get("SKIP_UPSTREAM_SYNC", "false").lower() == "true"
           force = os.environ.get("FORCE_RELEASE", "false").lower() == "true"
           should_release = False
           release_tag = ""
 
-          if fork_latest_tuple is None or up_tuple > fork_latest_tuple[0]:
+          if skip_sync and fork_latest_tuple is not None:
+              if force:
+                  base = fork_latest_tuple[0]
+                  should_release = True
+                  release_tag = f"V{base[0]}.{base[1]}.{base[2]}.{fork_latest_tuple[1] + 1}"
+          elif fork_latest_tuple is None or up_tuple > fork_latest_tuple[0]:
               should_release = True
               release_tag = f"{up_prefix}.1"
           elif force:
