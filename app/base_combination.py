@@ -1215,7 +1215,6 @@ class DailySettingCard(SwitchSettingCard):
         self.hBoxLayout.insertWidget(current_count - 2, self.button)
         self.hBoxLayout.insertSpacing(current_count - 1, 20)
         self.autodaily_timepicker.setDisabled(not self.switchButton.isChecked())
-        self.autodaily_timepicker.timeChanged.connect(self.__onAutoDailyTimepickerChanged)
         self.button.clicked.connect(self.__show_view)
         self.__connect_signal()
         self.retranslateUi()
@@ -1262,13 +1261,15 @@ class DailySettingCard(SwitchSettingCard):
     def __onAutoDailyTimepickerChanged(self, time: QTime):
         from utils.schedule_helper import ScheduleHelper
 
+        cfg.set_value(self.value_name, time.toString("HH:mm"))
+        if not self.switchButton.isChecked():
+            return
+
         helper = ScheduleHelper()
         task_name = self.__autodaily_taskname()
         if self.config_name[-1] in ["2", "3", "4"]:
             task_name += self.config_name[-1]
 
-        cfg.set_value(self.value_name, time.toString("HH:mm"))
-        helper.unregister_task(task_name)
         helper.register_daily_task(task_name, f"start --exit {self.config_name}", time.hour(), time.minute())
 
     def retranslateUi(self):

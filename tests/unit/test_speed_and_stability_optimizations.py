@@ -640,3 +640,115 @@ def test_schedule_helper_enables_wake_to_run(monkeypatch) -> None:
     assert fake_settings.WakeToRun is True
     assert fake_settings.StartWhenAvailable is True
     assert "autodaily" in fake_action.Arguments
+
+
+def test_schedule_helper_start_boundary_rolls_past_time_to_tomorrow(monkeypatch) -> None:
+    import datetime as real_datetime
+
+    import utils.schedule_helper as sh_mod
+
+    class FakeDateTime(real_datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 23, 18, 30, 0, tzinfo=tz)
+
+    monkeypatch.setattr(
+        sh_mod,
+        "datetime",
+        SimpleNamespace(datetime=FakeDateTime, timedelta=real_datetime.timedelta),
+    )
+
+    helper = sh_mod.ScheduleHelper_Win32.__new__(sh_mod.ScheduleHelper_Win32)
+    fake_settings = SimpleNamespace(
+        Enabled=False,
+        Hidden=True,
+        ExecutionTimeLimit="",
+        DisallowStartIfOnBatteries=True,
+        StopIfGoingOnBatteries=True,
+        WakeToRun=False,
+        StartWhenAvailable=False,
+    )
+    fake_trigger = SimpleNamespace(StartBoundary="", DaysInterval=0, Enabled=False)
+    fake_action = SimpleNamespace(Path="", Arguments="", WorkingDirectory="")
+    fake_task_def = SimpleNamespace(
+        RegistrationInfo=SimpleNamespace(Description="", Author=""),
+        Triggers=SimpleNamespace(Create=lambda _t: fake_trigger),
+        Actions=SimpleNamespace(Create=lambda _t: fake_action),
+        Principal=SimpleNamespace(RunLevel=0, LogonType=0, Id=""),
+        Settings=fake_settings,
+    )
+    helper.scheduler = SimpleNamespace(NewTask=lambda _f: fake_task_def)
+    helper.root = SimpleNamespace(RegisterTaskDefinition=MagicMock())
+
+    helper.register_daily_task("AALC Daily Task", "start --exit autodaily", 4, 10)
+    assert fake_trigger.StartBoundary == "2026-12-24T04:10:00"
+
+    helper.register_daily_task("AALC Daily Task", "start --exit autodaily", 18, 35)
+    assert fake_trigger.StartBoundary == "2026-12-23T18:35:00"
+
+
+def test_schedule_helper_unregister_ignores_missing_and_reraises_other_errors() -> None:
+    import pytest
+    from pywintypes import com_error
+
+    from utils.schedule_helper import ScheduleHelper_Win32
+
+    helper = ScheduleHelper_Win32.__new__(ScheduleHelper_Win32)
+    helper.root = SimpleNamespace(
+        DeleteTask=MagicMock(
+            side_effect=com_error(-2147352567, "err", (0, None, None, None, 0, -2147024894), None)
+        )
+    )
+    helper.unregister_task("AALC Daily Task")
+
+    helper.root = SimpleNamespace(
+        DeleteTask=MagicMock(
+            side_effect=com_error(-2147352567, "err", (0, None, None, None, 0, -2147024891), None)
+        )
+    )
+    with pytest.raises(com_error):
+        helper.unregister_task("AALC Daily Task")
+
+
+def test_daily_setting_card_time_change_connects_once_and_guards_unchecked(monkeypatch) -> None:
+    from PySide6.QtCore import QTime
+    from PySide6.QtWidgets import QApplication
+    from qfluentwidgets import FluentIcon as FIF
+
+    import app.base_combination as bc_mod
+
+    QApplication.instance() or QApplication([])
+
+    state = {"autodaily": True, "autodaily_time": "04:10"}
+
+    def fake_get_value(key, default=None):
+        return state.get(key, default)
+
+    def fake_set_value(key, value):
+        state[key] = value
+
+    monkeypatch.setattr(bc_mod.cfg, "get_value", fake_get_value)
+    monkeypatch.setattr(bc_mod.cfg, "set_value", fake_set_value)
+
+    fake_helper = SimpleNamespace(
+        register_daily_task=MagicMock(),
+        unregister_task=MagicMock(),
+    )
+    monkeypatch.setattr("utils.schedule_helper.ScheduleHelper", lambda: fake_helper)
+
+    card = bc_mod.DailySettingCard(FIF.HISTORY, "定时执行 1", "desc", "autodaily")
+    card.autodaily_timepicker.timeChanged.emit(QTime(5, 30))
+
+    assert state["autodaily_time"] == "05:30"
+    fake_helper.register_daily_task.assert_called_once_with("AALC Daily Task", "start --exit autodaily", 5, 30)
+    fake_helper.unregister_task.assert_not_called()
+
+    fake_helper.register_daily_task.reset_mock()
+    card.switchButton.blockSignals(True)
+    card.switchButton.setChecked(False)
+    card.switchButton.blockSignals(False)
+
+    card.autodaily_timepicker.timeChanged.emit(QTime(6, 45))
+    assert state["autodaily_time"] == "06:45"
+    fake_helper.register_daily_task.assert_not_called()
+    fake_helper.unregister_task.assert_not_called()

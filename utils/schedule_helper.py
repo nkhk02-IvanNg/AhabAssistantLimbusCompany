@@ -81,7 +81,11 @@ class ScheduleHelper_Win32:
         task_def.RegistrationInfo.Author = getpass.getuser()
 
         trigger = task_def.Triggers.Create(2)  # 每日触发器
-        trigger.StartBoundary = datetime.datetime.now().replace(hour=h, minute=m, second=0, microsecond=0).isoformat()
+        now = datetime.datetime.now()
+        start_dt = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        if start_dt <= now:
+            start_dt += datetime.timedelta(days=1)
+        trigger.StartBoundary = start_dt.isoformat()
         trigger.DaysInterval = 1
         trigger.Enabled = True
 
@@ -161,5 +165,9 @@ class ScheduleHelper_Win32:
                 unregister_onstart_task_registry(self, task_name)
             self.root.DeleteTask(task_name, 0)
         except com_error as e:
-            log.warning(f"尝试删除不存在的任务 {task_name}")
+            excep_code = e.excepinfo[5] if (getattr(e, "excepinfo", None) and len(e.excepinfo) > 5) else None
+            if getattr(e, "hresult", None) == -2147024894 or excep_code == -2147024894:
+                log.warning(f"尝试删除不存在的任务 {task_name}")
+                return
+            log.error(f"删除任务 {task_name} 失败: {e}")
             raise e
