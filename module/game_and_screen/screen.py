@@ -539,6 +539,45 @@ class Handle:
         self._is_offscreen_parked = True
         return (park_x, park_y)
 
+    def send_to_background(self) -> bool:
+        """将刚冷启动/重启弹出前台的游戏窗口退回无抢鼠标隐身后台，释放系统前台焦点。"""
+        hwnd = self.hwnd
+        if hwnd == 0 or not cfg.background_click:
+            return False
+        self.set_stealth_background(True)
+        self.park_offscreen()
+        if self.isActive:
+            try:
+                tray_hwnd = win32gui.FindWindow("Shell_TrayWnd", None)
+                if tray_hwnd and tray_hwnd != hwnd:
+                    user32 = ctypes.windll.user32
+                    kernel32 = ctypes.windll.kernel32
+                    fg_tid = user32.GetWindowThreadProcessId(hwnd, None)
+                    cur_tid = kernel32.GetCurrentThreadId()
+                    attached = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(fg_tid, cur_tid, True))
+                    try:
+                        win32gui.SetForegroundWindow(tray_hwnd)
+                    finally:
+                        if attached:
+                            user32.AttachThreadInput(fg_tid, cur_tid, False)
+            except Exception:
+                pass
+            for _ in range(10):
+                if not self.isActive:
+                    break
+                sleep(0.05)
+        if self.isActive:
+            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+            for _ in range(10):
+                if not self.isActive:
+                    break
+                sleep(0.05)
+            self.restore()
+            sleep(0.05)
+            self.set_stealth_background(True)
+            self.park_offscreen()
+        return not self.isActive
+
 
 class Screen(metaclass=SingletonMeta):
     def __init__(self, title: str, game: "Game"):

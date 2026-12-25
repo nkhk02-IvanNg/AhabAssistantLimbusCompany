@@ -1,5 +1,5 @@
 import random
-from time import perf_counter, sleep, time
+from time import monotonic, perf_counter, sleep, time
 from typing import overload
 
 import pyautogui
@@ -687,6 +687,35 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     """基于隐身穿透窗口对齐的后台输入方式：不移动物理鼠标、不抢前台焦点、不闪烁遮挡。"""
 
     _border_offset_cache: tuple[int, tuple[int, int]] | None = None
+    _auto_launch_grace_until: float = 0.0
+
+    def mark_auto_launch_grace(self, duration: float = 30.0) -> None:
+        """标记游戏刚由脚本自动冷启动/重启，短期内允许自动退回后台以免无人值守死等。"""
+        self._auto_launch_grace_until = monotonic() + max(0.0, float(duration))
+
+    def _get_user_idle_seconds(self) -> float:
+        """返回距离用户最后一次物理键鼠操作的秒数。"""
+        try:
+            tick = win32api.GetTickCount()
+            last = win32api.GetLastInputInfo()
+            return ((tick - last) & 0xFFFFFFFF) / 1000.0
+        except Exception:
+            return 0.0
+
+    def _demote_auto_launched_foreground_if_needed(self) -> bool:
+        """在自动冷启动/重启宽限期内，若无人操作却弹出前台，则自动退回后台。"""
+        if (
+            screen.handle.hwnd != 0
+            and screen.handle.isActive
+            and monotonic() <= self._auto_launch_grace_until
+            and not screen.handle.is_user_dragging_window()
+            and self._get_user_idle_seconds() >= 1.5
+        ):
+            log.info("检测到刚冷启动/重启的游戏窗口自动弹出前台，已自动退回无抢鼠标后台模式")
+            screen.handle.send_to_background()
+            self._border_offset_cache = None
+            return True
+        return False
 
     def _get_border_offset(self, hwnd: int) -> tuple[int, int]:
         cached = self._border_offset_cache
@@ -714,6 +743,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     def _wait_until_background(self) -> None:
         """若用户主动将游戏点开到前台，则自动暂停一切输入（不抢鼠标、不闪现、不触发卡死重启），
         待用户切回其他软件或最小化游戏后自动恢复无抢鼠标后台挂机。"""
+        self._demote_auto_launched_foreground_if_needed()
         announced = False
         while screen.handle.hwnd != 0 and (screen.handle.isActive or screen.handle.is_user_dragging_window()):
             if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
@@ -766,6 +796,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
         """绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时自动保持可见且不打扰。"""
+        self._demote_auto_launched_foreground_if_needed()
         if screen.handle.isActive:
             if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
                 screen.handle.set_stealth_background(False)

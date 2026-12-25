@@ -752,3 +752,122 @@ def test_daily_setting_card_time_change_connects_once_and_guards_unchecked(monke
     assert state["autodaily_time"] == "06:45"
     fake_helper.register_daily_task.assert_not_called()
     fake_helper.unregister_task.assert_not_called()
+
+
+def test_handle_send_to_background_hides_and_restores_when_active(monkeypatch) -> None:
+    screen_mod = importlib.import_module("module.game_and_screen.screen")
+    h = screen_mod.Handle()
+    calls: list[tuple[str, object]] = []
+    state = {"active": True}
+
+    monkeypatch.setattr(screen_mod.cfg.config, "background_click", True)
+    monkeypatch.setattr(screen_mod, "sleep", lambda _s: None)
+    monkeypatch.setattr(screen_mod.Handle, "hwnd", property(lambda _self: 12345))
+    monkeypatch.setattr(screen_mod.Handle, "isActive", property(lambda _self: state["active"]))
+    monkeypatch.setattr(screen_mod.win32gui, "FindWindow", lambda *_a: 0)
+    monkeypatch.setattr(h, "set_stealth_background", lambda enabled=True: calls.append(("stealth", enabled)))
+    monkeypatch.setattr(h, "park_offscreen", lambda: calls.append(("park", None)))
+    monkeypatch.setattr(h, "restore", lambda: calls.append(("restore", None)))
+
+    def fake_show(hwnd, cmd):
+        calls.append(("show", (hwnd, cmd)))
+        if cmd == screen_mod.win32con.SW_HIDE:
+            state["active"] = False
+
+    monkeypatch.setattr(screen_mod.win32gui, "ShowWindow", fake_show)
+
+    result = h.send_to_background()
+    assert result is True
+    assert calls == [
+        ("stealth", True),
+        ("park", None),
+        ("show", (12345, screen_mod.win32con.SW_HIDE)),
+        ("restore", None),
+        ("stealth", True),
+        ("park", None),
+    ]
+
+
+def test_window_move_auto_launch_grace_demotion(monkeypatch) -> None:
+    input_mod = importlib.import_module("module.automation.input_handlers.input")
+    inp = WindowMoveInput()
+
+    class FakeHandle:
+        def __init__(self, active_values: list[bool]):
+            self.hwnd = 999
+            self.isStealthBackground = False
+            self.isOffscreenParked = False
+            self.isMinimized = False
+            self._active_values = list(active_values)
+            self._idx = 0
+            self.send_to_background = MagicMock(side_effect=self._demote)
+            self.set_stealth_background = MagicMock()
+            self.sync_user_resting_pos = MagicMock()
+
+        def _demote(self):
+            self._active_values = [False]
+            self._idx = 0
+            return True
+
+        @property
+        def isActive(self) -> bool:
+            val = self._active_values[min(self._idx, len(self._active_values) - 1)]
+            self._idx += 1
+            return val
+
+        def is_user_dragging_window(self) -> bool:
+            return False
+
+    sleep_mock = MagicMock()
+    monkeypatch.setattr(input_mod, "sleep", sleep_mock)
+
+    # Case 1: Inside grace window + idle >= 1.5s -> demote immediately without pausing
+    fake_handle_1 = FakeHandle([True, True, False])
+    monkeypatch.setattr(input_mod.screen, "handle", fake_handle_1)
+    monkeypatch.setattr(inp, "_get_user_idle_seconds", lambda: 5.0)
+    inp.mark_auto_launch_grace(30.0)
+    inp._wait_until_background()
+    fake_handle_1.send_to_background.assert_called_once()
+    sleep_mock.assert_not_called()
+
+    # Case 2: Inside grace window + user active (idle 0.2s) -> wait, do NOT demote
+    fake_handle_2 = FakeHandle([True, True, False])
+    monkeypatch.setattr(input_mod.screen, "handle", fake_handle_2)
+    monkeypatch.setattr(inp, "_get_user_idle_seconds", lambda: 0.2)
+    inp.mark_auto_launch_grace(30.0)
+    inp._wait_until_background()
+    fake_handle_2.send_to_background.assert_not_called()
+    sleep_mock.assert_called()
+
+    # Case 3: Outside grace window + idle 10.0s -> wait, do NOT demote
+    sleep_mock.reset_mock()
+    fake_handle_3 = FakeHandle([True, True, False])
+    monkeypatch.setattr(input_mod.screen, "handle", fake_handle_3)
+    monkeypatch.setattr(inp, "_get_user_idle_seconds", lambda: 10.0)
+    inp._auto_launch_grace_until = 0.0
+    inp._wait_until_background()
+    fake_handle_3.send_to_background.assert_not_called()
+    sleep_mock.assert_called()
+
+
+def test_back_init_menu_resets_timeout_after_foreground_pause(monkeypatch) -> None:
+    bim = importlib.import_module("tasks.base.back_init_menu")
+
+    mono_values = iter([100.0, 200.0, 201.0])
+    monkeypatch.setattr(bim, "monotonic", lambda: next(mono_values, 201.0))
+    restore_values = iter([0.0, 1700000000.0, 1700000000.0])
+    monkeypatch.setattr(bim.auto, "get_restore_time", lambda: next(restore_values, 1700000000.0))
+    monkeypatch.setattr(bim, "get_task_stall_timeout", lambda: 90)
+    monkeypatch.setattr(bim, "ensure_simulator_game_started", lambda: False)
+    monkeypatch.setattr(bim, "retry", lambda: True)
+    monkeypatch.setattr(bim.auto, "click_element", lambda name, **_kw: name == "home/window_assets.png")
+    monkeypatch.setattr(bim.auto, "find_element", lambda name, **_kw: name == "home/mail_assets.png")
+
+    kill_mock = MagicMock()
+    restart_mock = MagicMock()
+    monkeypatch.setattr(retry_mod, "kill_game", kill_mock)
+    monkeypatch.setattr(retry_mod, "restart_game", restart_mock)
+
+    assert bim.back_init_menu() is True
+    kill_mock.assert_not_called()
+    restart_mock.assert_not_called()

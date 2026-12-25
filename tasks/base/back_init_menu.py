@@ -14,8 +14,13 @@ def back_init_menu(*, allow_restart: bool = True):
     loop_count = LOOP_COUNT
     recovery_started_at = monotonic()
     recovery_timeout = get_task_stall_timeout()
+    last_restore_time = auto.get_restore_time() or 0.0
     auto.model = "clam"
     while True:
+        cur_restore_time = auto.get_restore_time() or 0.0
+        if cur_restore_time > last_restore_time:
+            last_restore_time = cur_restore_time
+            recovery_started_at = monotonic()
         # 次数只用于升级识别模式，重启由实际等待时间决定。
         loop_count = max(0, loop_count - 1)
         update_model_for_retry(loop_count, normal_at=20, aggressive_at=10)
