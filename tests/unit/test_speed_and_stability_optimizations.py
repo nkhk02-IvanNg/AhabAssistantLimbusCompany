@@ -547,15 +547,20 @@ def test_game_start_and_screen_init_handle_avoid_triple_launch(monkeypatch) -> N
         return alive_checks["count"] >= 3
 
     monkeypatch.setattr(game, "check_game_alive", fake_alive)
+    popen_mock = MagicMock()
     open_mock = MagicMock()
     startfile_mock = MagicMock()
+    monkeypatch.setattr(game, "_resolve_steam_exe", lambda: r"C:\Steam\steam.exe")
+    monkeypatch.setattr(game_mod.subprocess, "Popen", popen_mock)
     monkeypatch.setattr(game_mod.webbrowser, "open", open_mock)
     monkeypatch.setattr(game_mod.os, "startfile", startfile_mock)
     monkeypatch.setattr(game_mod, "sleep", lambda _t: None)
 
     assert game.start_game() is True
-    open_mock.assert_called_once()
+    popen_mock.assert_called_once_with([r"C:\Steam\steam.exe", "-applaunch", "1973530", "-force-d3d11"])
+    open_mock.assert_not_called()
     startfile_mock.assert_not_called()
+    assert game.did_launch_recently(45.0) is True
 
     # Screen.init_handle should call start_game at most once while polling for hwnd.
     scr = Screen("LimbusCompany", game)
@@ -754,7 +759,7 @@ def test_daily_setting_card_time_change_connects_once_and_guards_unchecked(monke
     fake_helper.unregister_task.assert_not_called()
 
 
-def test_handle_send_to_background_hides_and_restores_when_active(monkeypatch) -> None:
+def test_handle_send_to_background_avoids_sw_hide_and_minimizes_when_needed(monkeypatch) -> None:
     screen_mod = importlib.import_module("module.game_and_screen.screen")
     h = screen_mod.Handle()
     calls: list[tuple[str, object]] = []
@@ -764,24 +769,25 @@ def test_handle_send_to_background_hides_and_restores_when_active(monkeypatch) -
     monkeypatch.setattr(screen_mod, "sleep", lambda _s: None)
     monkeypatch.setattr(screen_mod.Handle, "hwnd", property(lambda _self: 12345))
     monkeypatch.setattr(screen_mod.Handle, "isActive", property(lambda _self: state["active"]))
-    monkeypatch.setattr(screen_mod.win32gui, "FindWindow", lambda *_a: 0)
+    monkeypatch.setattr(h, "_find_focus_targets", lambda _exclude: [])
     monkeypatch.setattr(h, "set_stealth_background", lambda enabled=True: calls.append(("stealth", enabled)))
     monkeypatch.setattr(h, "park_offscreen", lambda: calls.append(("park", None)))
     monkeypatch.setattr(h, "restore", lambda: calls.append(("restore", None)))
 
     def fake_show(hwnd, cmd):
         calls.append(("show", (hwnd, cmd)))
-        if cmd == screen_mod.win32con.SW_HIDE:
+        if cmd == screen_mod.win32con.SW_MINIMIZE:
             state["active"] = False
 
     monkeypatch.setattr(screen_mod.win32gui, "ShowWindow", fake_show)
 
     result = h.send_to_background()
     assert result is True
+    assert all(cmd != screen_mod.win32con.SW_HIDE for kind, cmd in [(k, v[1]) for k, v in calls if k == "show"])
     assert calls == [
         ("stealth", True),
         ("park", None),
-        ("show", (12345, screen_mod.win32con.SW_HIDE)),
+        ("show", (12345, screen_mod.win32con.SW_MINIMIZE)),
         ("restore", None),
         ("stealth", True),
         ("park", None),
@@ -871,3 +877,46 @@ def test_back_init_menu_resets_timeout_after_foreground_pause(monkeypatch) -> No
     assert bim.back_init_menu() is True
     kill_mock.assert_not_called()
     restart_mock.assert_not_called()
+
+
+def test_window_move_unattended_retries_demotion_inside_wait_loop(monkeypatch) -> None:
+    input_mod = importlib.import_module("module.automation.input_handlers.input")
+    inp = WindowMoveInput()
+
+    class FakeHandle:
+        def __init__(self):
+            self.hwnd = 999
+            self.isStealthBackground = False
+            self.isOffscreenParked = False
+            self.isMinimized = False
+            self.active = True
+            self.send_to_background = MagicMock(side_effect=self._demote)
+            self.set_stealth_background = MagicMock()
+            self.sync_user_resting_pos = MagicMock()
+
+        def _demote(self):
+            self.active = False
+            return True
+
+        @property
+        def isActive(self) -> bool:
+            return self.active
+
+        def is_user_dragging_window(self) -> bool:
+            return False
+
+    fake_handle = FakeHandle()
+    monkeypatch.setattr(input_mod.screen, "handle", fake_handle)
+    monkeypatch.setattr(input_mod, "sleep", lambda _s: None)
+    mono_seq = iter([100.0, 100.0, 100.0, 111.0, 111.0, 111.0, 111.0])
+    monkeypatch.setattr(input_mod, "monotonic", lambda: next(mono_seq, 111.0))
+    monkeypatch.setattr(inp, "_get_user_idle_seconds", lambda: 15.0)
+    inp._auto_launch_grace_until = 0.0
+    inp.set_unattended_mode(True)
+    try:
+        inp._wait_until_background()
+    finally:
+        inp.set_unattended_mode(False)
+
+    fake_handle.send_to_background.assert_called_once()
+    assert fake_handle.active is False

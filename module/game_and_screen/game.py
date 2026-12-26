@@ -1,4 +1,5 @@
 import os
+import subprocess
 import webbrowser
 from time import sleep, time
 
@@ -19,6 +20,35 @@ class Game(metaclass=SingletonMeta):
         self.last_check_time = None
         self.check_in_short_time = 0
         self._last_launch_time = 0.0
+
+    def did_launch_recently(self, window: float = 45.0) -> bool:
+        """判断近期是否由脚本主动拉起过游戏。"""
+        return self._last_launch_time > 0.0 and (time() - self._last_launch_time) <= window
+
+    def _resolve_steam_exe(self) -> str | None:
+        """定位本机 steam.exe 路径，以便通过 -applaunch 传递 -force-d3d11 等启动参数。"""
+        if os.name == "nt":
+            try:
+                import winreg
+
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                    steam_exe, _ = winreg.QueryValueEx(key, "SteamExe")
+                if steam_exe:
+                    normalized = os.path.normpath(str(steam_exe))
+                    if os.path.exists(normalized):
+                        return normalized
+            except OSError:
+                pass
+        for proc in psutil.process_iter(["name", "exe"]):
+            try:
+                if (proc.info.get("name") or "").lower() == "steam.exe":
+                    exe_path = proc.info.get("exe")
+                    if exe_path and os.path.exists(exe_path):
+                        return exe_path
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                continue
+        default_steam = r"C:\Program Files (x86)\Steam\steam.exe"
+        return default_steam if os.path.exists(default_steam) else None
 
     def check_game_alive(self):
         """检查游戏是否存活：进程与主窗口都在才算存活。
@@ -76,17 +106,28 @@ class Game(metaclass=SingletonMeta):
             self.game_path_exists = False
 
         try:
-            # 调用系统打开该 URL（会触发 Steam 启动游戏）
             self._last_launch_time = time()
-            webbrowser.open(self.game_url)
-            self.log.info("使用steam命令启动游戏")
+            steam_exe = self._resolve_steam_exe()
+            if steam_exe:
+                subprocess.Popen([steam_exe, "-applaunch", "1973530", "-force-d3d11"])
+                self.log.info(f"使用 Steam 启动游戏（-force-d3d11）：{steam_exe}")
+            else:
+                # 兜底：调用系统打开 Steam 协议 URL
+                webbrowser.open(self.game_url)
+                self.log.info("使用steam命令启动游戏")
             for _ in range(15):
                 if self.check_game_alive():
                     return True
                 sleep(1)
             if self.game_path_exists:
-                os.startfile(self.game_path)
-                self.log.info(f"Steam 唤起超时，改由可执行路径直接启动：{self.game_path}")
+                try:
+                    subprocess.Popen(
+                        [self.game_path, "-force-d3d11"],
+                        cwd=os.path.dirname(self.game_path) or None,
+                    )
+                except OSError:
+                    os.startfile(self.game_path)
+                self.log.info(f"Steam 唤起超时，改由可执行路径启动（-force-d3d11）：{self.game_path}")
                 for _ in range(8):
                     if self.check_game_alive():
                         return True

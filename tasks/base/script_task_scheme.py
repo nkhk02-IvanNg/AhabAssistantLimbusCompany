@@ -159,9 +159,12 @@ def init_game() -> bool:
             sleep(5)
         if cfg.set_windows:
             screen.set_win()
-        if cold_started and cfg.background_click and cfg.win_input_type == "window_move":
+        launched_recently = cold_started or (
+            hasattr(game_process, "did_launch_recently") and game_process.did_launch_recently(45.0)
+        )
+        if launched_recently and cfg.background_click and cfg.win_input_type == "window_move":
             if hasattr(auto.input_handler, "mark_auto_launch_grace"):
-                auto.input_handler.mark_auto_launch_grace(30.0)
+                auto.input_handler.mark_auto_launch_grace(45.0)
             if screen.handle.isActive:
                 log.info("冷启动游戏后自动将窗口退回无抢鼠标后台模式")
                 screen.handle.send_to_background()

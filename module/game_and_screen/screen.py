@@ -1,4 +1,5 @@
 import ctypes
+import os
 from ctypes import wintypes
 from time import sleep
 from typing import TYPE_CHECKING, Callable, overload
@@ -539,43 +540,76 @@ class Handle:
         self._is_offscreen_parked = True
         return (park_x, park_y)
 
+    def _find_focus_targets(self, exclude_hwnd: int) -> list[int]:
+        """收集可安全接管前台焦点的候选窗口：优先本进程可见主窗口，其次任务栏/桌面。"""
+        targets: list[int] = []
+        own_pid = os.getpid()
+
+        def _enum_own(cand: int, _extra) -> bool:
+            if cand != exclude_hwnd and win32gui.IsWindowVisible(cand):
+                try:
+                    _, pid = win32process.GetWindowThreadProcessId(cand)
+                    if pid == own_pid and win32gui.GetWindowText(cand):
+                        targets.append(cand)
+                except Exception:
+                    pass
+            return True
+
+        try:
+            win32gui.EnumWindows(_enum_own, None)
+        except Exception:
+            pass
+        for cls_name in ("Shell_TrayWnd", "Progman"):
+            try:
+                cand = win32gui.FindWindow(cls_name, None)
+                if cand and cand != exclude_hwnd and cand not in targets:
+                    targets.append(cand)
+            except Exception:
+                pass
+        return targets
+
     def send_to_background(self) -> bool:
-        """将刚冷启动/重启弹出前台的游戏窗口退回无抢鼠标隐身后台，释放系统前台焦点。"""
+        """将刚冷启动/重启弹出前台的游戏窗口退回无抢鼠标隐身后台，释放系统前台焦点。
+
+        避免使用 SW_HIDE，防止息盖无活跃显示器时刺激 Unity/DXGI 崩溃。
+        """
         hwnd = self.hwnd
         if hwnd == 0 or not cfg.background_click:
             return False
         self.set_stealth_background(True)
         self.park_offscreen()
         if self.isActive:
-            try:
-                tray_hwnd = win32gui.FindWindow("Shell_TrayWnd", None)
-                if tray_hwnd and tray_hwnd != hwnd:
-                    user32 = ctypes.windll.user32
-                    kernel32 = ctypes.windll.kernel32
-                    fg_tid = user32.GetWindowThreadProcessId(hwnd, None)
-                    cur_tid = kernel32.GetCurrentThreadId()
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            fg_tid = user32.GetWindowThreadProcessId(hwnd, None)
+            cur_tid = kernel32.GetCurrentThreadId()
+            for target_hwnd in self._find_focus_targets(hwnd):
+                try:
                     attached = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(fg_tid, cur_tid, True))
                     try:
-                        win32gui.SetForegroundWindow(tray_hwnd)
+                        win32gui.SetForegroundWindow(target_hwnd)
                     finally:
                         if attached:
                             user32.AttachThreadInput(fg_tid, cur_tid, False)
-            except Exception:
-                pass
-            for _ in range(10):
+                except Exception:
+                    pass
+                for _ in range(6):
+                    if not self.isActive:
+                        break
+                    sleep(0.05)
                 if not self.isActive:
                     break
-                sleep(0.05)
         if self.isActive:
-            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+            win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
             for _ in range(10):
                 if not self.isActive:
                     break
                 sleep(0.05)
-            self.restore()
-            sleep(0.05)
-            self.set_stealth_background(True)
-            self.park_offscreen()
+            if not self.isActive:
+                self.restore()
+                sleep(0.05)
+                self.set_stealth_background(True)
+                self.park_offscreen()
         return not self.isActive
 
 

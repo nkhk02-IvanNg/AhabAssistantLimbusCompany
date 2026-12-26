@@ -290,7 +290,7 @@ def restart_game():
     init_game()
     if not cfg.simulator and cfg.background_click and cfg.win_input_type == "window_move":
         if hasattr(auto.input_handler, "mark_auto_launch_grace"):
-            auto.input_handler.mark_auto_launch_grace(30.0)
+            auto.input_handler.mark_auto_launch_grace(45.0)
         if screen.handle.isActive:
             log.info("重启游戏后自动将窗口退回无抢鼠标后台模式")
             screen.handle.send_to_background()

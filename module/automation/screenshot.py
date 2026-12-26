@@ -265,8 +265,12 @@ class ScreenShot:
                         os.system(f"taskkill /F /PID {pid}")
             except:
                 pass
+            from module.automation import auto
             from tasks.base.script_task_scheme import init_game
 
+            if not cfg.simulator and cfg.background_click and cfg.win_input_type == "window_move":
+                if hasattr(auto.input_handler, "mark_auto_launch_grace"):
+                    auto.input_handler.mark_auto_launch_grace(45.0)
             init_game()
 
         except ValueError:

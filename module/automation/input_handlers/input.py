@@ -688,10 +688,27 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     _border_offset_cache: tuple[int, tuple[int, int]] | None = None
     _auto_launch_grace_until: float = 0.0
+    _unattended_mode: bool = False
 
-    def mark_auto_launch_grace(self, duration: float = 30.0) -> None:
+    def mark_auto_launch_grace(self, duration: float = 45.0) -> None:
         """标记游戏刚由脚本自动冷启动/重启，短期内允许自动退回后台以免无人值守死等。"""
         self._auto_launch_grace_until = monotonic() + max(0.0, float(duration))
+
+    def set_unattended_mode(self, enabled: bool) -> None:
+        """标记当前是否由定时/命令行无人值守启动。"""
+        self._unattended_mode = bool(enabled)
+
+    def _should_retry_auto_background(self, pause_started_at: float) -> bool:
+        if screen.handle.hwnd == 0 or not screen.handle.isActive:
+            return False
+        if screen.handle.is_user_dragging_window():
+            return False
+        idle_s = self._get_user_idle_seconds()
+        if monotonic() <= self._auto_launch_grace_until and idle_s >= 1.5:
+            return True
+        if self._unattended_mode and idle_s >= 10.0 and (monotonic() - pause_started_at) >= 10.0:
+            return True
+        return False
 
     def _get_user_idle_seconds(self) -> float:
         """返回距离用户最后一次物理键鼠操作的秒数。"""
@@ -745,7 +762,19 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         待用户切回其他软件或最小化游戏后自动恢复无抢鼠标后台挂机。"""
         self._demote_auto_launched_foreground_if_needed()
         announced = False
+        pause_started_at = monotonic()
+        last_demote_attempt = pause_started_at
         while screen.handle.hwnd != 0 and (screen.handle.isActive or screen.handle.is_user_dragging_window()):
+            if (
+                monotonic() - last_demote_attempt >= 3.0
+                and self._should_retry_auto_background(pause_started_at)
+            ):
+                last_demote_attempt = monotonic()
+                log.info("无人操作且处于自动启动/定时运行模式，重试将游戏窗口退回无抢鼠标后台")
+                screen.handle.send_to_background()
+                self._border_offset_cache = None
+                if not screen.handle.isActive:
+                    break
             if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
                 screen.handle.set_stealth_background(False)
             screen.handle.sync_user_resting_pos()

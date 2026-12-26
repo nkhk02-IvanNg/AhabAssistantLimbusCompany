@@ -459,11 +459,21 @@ class MainWindow(FramelessWindow):
 
         self._scheduled_start_pending = False
         self._scheduled_start_command = None
-        self._unattended_task_active = True
+        self._set_unattended_mode(True)
         self._set_completion_actions_suspended(bool(self._pending_start_commands))
         mediator.finished_signal.emit()
         if not self._has_running_script():
             self._schedule_next_queued_start()
+
+    def _set_unattended_mode(self, active: bool) -> None:
+        self._unattended_task_active = bool(active)
+        try:
+            from module.automation import auto
+
+            if hasattr(auto.input_handler, "set_unattended_mode"):
+                auto.input_handler.set_unattended_mode(bool(active))
+        except Exception:
+            pass
 
     def _set_completion_actions_suspended(self, suspended: bool) -> None:
         """切换收尾动作抑制开关，并广播给界面刷新结束后的操作摘要。
@@ -477,7 +487,7 @@ class MainWindow(FramelessWindow):
         if self._pending_start_commands:
             QTimer.singleShot(250, self._start_next_queued_command)
         elif not self._scheduled_start_pending:
-            self._unattended_task_active = False
+            self._set_unattended_mode(False)
             self._set_completion_actions_suspended(False)
 
     def _start_next_queued_command(self) -> None:
