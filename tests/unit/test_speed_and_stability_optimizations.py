@@ -810,7 +810,7 @@ def test_window_move_auto_launch_grace_demotion(monkeypatch) -> None:
             self.set_stealth_background = MagicMock()
             self.sync_user_resting_pos = MagicMock()
 
-        def _demote(self):
+        def _demote(self, **_kwargs):
             self._active_values = [False]
             self._idx = 0
             return True
@@ -894,7 +894,7 @@ def test_window_move_unattended_retries_demotion_inside_wait_loop(monkeypatch) -
             self.set_stealth_background = MagicMock()
             self.sync_user_resting_pos = MagicMock()
 
-        def _demote(self):
+        def _demote(self, **_kwargs):
             self.active = False
             return True
 

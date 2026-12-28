@@ -719,10 +719,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         allow_alt_unlock: bool,
         quiet: bool = False,
     ) -> bool:
-        try:
-            ok = bool(screen.handle.send_to_background(allow_alt_unlock=allow_alt_unlock, quiet=quiet))
-        except TypeError:
-            ok = bool(screen.handle.send_to_background())
+        ok = bool(screen.handle.send_to_background(allow_alt_unlock=allow_alt_unlock, quiet=quiet))
         syn_tick = getattr(screen.handle, "last_synthetic_alt_tick", None)
         if isinstance(syn_tick, int):
             self._synthetic_input_state = (syn_tick, idle_before, monotonic())
