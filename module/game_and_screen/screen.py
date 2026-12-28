@@ -44,6 +44,8 @@ class Handle:
     _stealth_saved_ex_style: int | None = None
     _park_saved_pos: tuple[int, int] | None = None
     _is_offscreen_parked = False
+    _unattended_foreground_bypass = False
+    last_synthetic_alt_tick: int | None = None
 
     def __init__(self):
         self._enum_windows_list = []
@@ -54,6 +56,7 @@ class Handle:
         self._stealth_saved_ex_style = None
         self._park_saved_pos = None
         self._is_offscreen_parked = False
+        self._unattended_foreground_bypass = False
 
     def init_handle(self, title: str = "LimbusCompany", class_name: str = "UnityWndClass") -> int:
         """获取窗口句柄"""
@@ -122,6 +125,14 @@ class Handle:
     def isOffscreenParked(self) -> bool:
         """判断窗口是否已停泊到屏幕外"""
         return self._is_offscreen_parked
+
+    @property
+    def unattended_foreground_bypass(self) -> bool:
+        """无人值守下系统持续拒绝释放前台焦点时，是否允许保持隐身后台继续执行。"""
+        return self._unattended_foreground_bypass
+
+    def set_unattended_foreground_bypass(self, enabled: bool) -> None:
+        self._unattended_foreground_bypass = bool(enabled)
 
     @property
     def isMinimized(self) -> bool:
@@ -568,7 +579,53 @@ class Handle:
                 pass
         return targets
 
-    def send_to_background(self) -> bool:
+    def _try_focus_target(self, fg_hwnd: int, target_hwnd: int) -> tuple[bool, int]:
+        """尝试将系统前台焦点转移到 target_hwnd，返回 (SetForegroundWindow 结果, Win32 错误码)。"""
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None)
+        target_tid = user32.GetWindowThreadProcessId(target_hwnd, None)
+        cur_tid = kernel32.GetCurrentThreadId()
+        attached_tids: list[int] = []
+        ok = False
+        err = 0
+        try:
+            for tid in (fg_tid, target_tid):
+                if tid and tid != cur_tid and tid not in attached_tids:
+                    if user32.AttachThreadInput(tid, cur_tid, True):
+                        attached_tids.append(tid)
+            kernel32.SetLastError(0)
+            ok = bool(user32.SetForegroundWindow(int(target_hwnd)))
+            err = int(kernel32.GetLastError())
+        except Exception:
+            err = int(kernel32.GetLastError())
+        finally:
+            for tid in reversed(attached_tids):
+                try:
+                    user32.AttachThreadInput(tid, cur_tid, False)
+                except Exception:
+                    pass
+        return ok, err
+
+    def _tap_alt_for_foreground_unlock(self) -> None:
+        """仅在无人值守且用户长期无操作时轻点一次 Alt，以解除 Windows ForegroundLockTimeout。"""
+        user32 = ctypes.windll.user32
+        vk_menu = 0x12
+        keyeventf_keyup = 0x0002
+        try:
+            user32.keybd_event(vk_menu, 0, 0, 0)
+        finally:
+            try:
+                user32.keybd_event(vk_menu, 0, keyeventf_keyup, 0)
+            except Exception:
+                pass
+        sleep(0.02)
+        try:
+            self.last_synthetic_alt_tick = int(win32api.GetLastInputInfo())
+        except Exception:
+            self.last_synthetic_alt_tick = None
+
+    def send_to_background(self, *, allow_alt_unlock: bool = False, quiet: bool = False) -> bool:
         """将刚冷启动/重启弹出前台的游戏窗口退回无抢鼠标隐身后台，释放系统前台焦点。
 
         避免使用 SW_HIDE，防止息盖无活跃显示器时刺激 Unity/DXGI 崩溃。
@@ -576,32 +633,32 @@ class Handle:
         hwnd = self.hwnd
         if hwnd == 0 or not cfg.background_click:
             return False
+        self.last_synthetic_alt_tick = None
         self.set_stealth_background(True)
         self.park_offscreen()
+        targets: list[int] = []
+        attempt_errors: list[str] = []
         if self.isActive:
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            fg_tid = user32.GetWindowThreadProcessId(hwnd, None)
-            cur_tid = kernel32.GetCurrentThreadId()
-            for target_hwnd in self._find_focus_targets(hwnd):
-                try:
-                    attached = bool(fg_tid and fg_tid != cur_tid and user32.AttachThreadInput(fg_tid, cur_tid, True))
-                    try:
-                        win32gui.SetForegroundWindow(target_hwnd)
-                    finally:
-                        if attached:
-                            user32.AttachThreadInput(fg_tid, cur_tid, False)
-                except Exception:
-                    pass
-                for _ in range(6):
+            targets = self._find_focus_targets(hwnd)
+            passes = (False, True) if (allow_alt_unlock and targets) else (False,)
+            for use_alt in passes:
+                if use_alt:
+                    self._tap_alt_for_foreground_unlock()
+                for target_hwnd in targets:
+                    ok, err = self._try_focus_target(hwnd, target_hwnd)
+                    if not ok:
+                        attempt_errors.append(f"{target_hwnd}:alt={int(use_alt)}:err={err}")
+                    for _ in range(6):
+                        if not self.isActive:
+                            break
+                        sleep(0.05)
                     if not self.isActive:
                         break
-                    sleep(0.05)
                 if not self.isActive:
                     break
         if self.isActive:
             win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
-            for _ in range(10):
+            for _ in range(20):
                 if not self.isActive:
                     break
                 sleep(0.05)
@@ -610,6 +667,16 @@ class Handle:
                 sleep(0.05)
                 self.set_stealth_background(True)
                 self.park_offscreen()
+        if self.isActive and not quiet:
+            try:
+                fg_after = win32gui.GetForegroundWindow()
+            except Exception:
+                fg_after = -1
+            err_summary = ",".join(attempt_errors) if attempt_errors else "none"
+            log.warning(
+                f"退回后台未释放前台焦点: hwnd={hwnd}, fg={fg_after}, iconic={self.isMinimized}, "
+                f"targets={targets}, errors={err_summary}"
+            )
         return not self.isActive
 
 

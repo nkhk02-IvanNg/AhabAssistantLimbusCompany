@@ -689,14 +689,44 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     _border_offset_cache: tuple[int, tuple[int, int]] | None = None
     _auto_launch_grace_until: float = 0.0
     _unattended_mode: bool = False
+    _unattended_fg_bypass: bool = False
+    _last_fg_bypass_retry: float = 0.0
+    _last_demote_log_at: float = 0.0
+    _synthetic_input_state: tuple[int, float, float] | None = None
 
     def mark_auto_launch_grace(self, duration: float = 45.0) -> None:
         """标记游戏刚由脚本自动冷启动/重启，短期内允许自动退回后台以免无人值守死等。"""
         self._auto_launch_grace_until = monotonic() + max(0.0, float(duration))
 
+    def _set_handle_fg_bypass(self, enabled: bool) -> None:
+        self._unattended_fg_bypass = bool(enabled)
+        if hasattr(screen.handle, "set_unattended_foreground_bypass"):
+            screen.handle.set_unattended_foreground_bypass(bool(enabled))
+
     def set_unattended_mode(self, enabled: bool) -> None:
         """标记当前是否由定时/命令行无人值守启动。"""
         self._unattended_mode = bool(enabled)
+        if not self._unattended_mode:
+            self._set_handle_fg_bypass(False)
+            self._synthetic_input_state = None
+            self._last_demote_log_at = 0.0
+            self._last_fg_bypass_retry = 0.0
+
+    def _send_to_background_tracked(
+        self,
+        *,
+        idle_before: float,
+        allow_alt_unlock: bool,
+        quiet: bool = False,
+    ) -> bool:
+        try:
+            ok = bool(screen.handle.send_to_background(allow_alt_unlock=allow_alt_unlock, quiet=quiet))
+        except TypeError:
+            ok = bool(screen.handle.send_to_background())
+        syn_tick = getattr(screen.handle, "last_synthetic_alt_tick", None)
+        if isinstance(syn_tick, int):
+            self._synthetic_input_state = (syn_tick, idle_before, monotonic())
+        return ok
 
     def _should_retry_auto_background(self, pause_started_at: float) -> bool:
         if screen.handle.hwnd == 0 or not screen.handle.isActive:
@@ -711,13 +741,44 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         return False
 
     def _get_user_idle_seconds(self) -> float:
-        """返回距离用户最后一次物理键鼠操作的秒数。"""
+        """返回距离用户最后一次物理键鼠操作的秒数（排除脚本自身发送的 Alt 解锁输入）。"""
         try:
             tick = win32api.GetTickCount()
             last = win32api.GetLastInputInfo()
+            syn = self._synthetic_input_state
+            if syn is not None:
+                syn_tick, syn_idle_base, syn_recorded_at = syn
+                if int(last) == syn_tick:
+                    return syn_idle_base + max(0.0, monotonic() - syn_recorded_at)
+                self._synthetic_input_state = None
             return ((tick - last) & 0xFFFFFFFF) / 1000.0
         except Exception:
             return 0.0
+
+    def _should_ignore_foreground(self) -> bool:
+        """无人值守且系统持续拒绝释放前台焦点时，允许保持隐身后台继续执行。"""
+        if not self._unattended_fg_bypass:
+            return False
+        if not self._unattended_mode or screen.handle.hwnd == 0 or not screen.handle.isActive:
+            return False
+        if screen.handle.is_user_dragging_window():
+            return False
+        return self._get_user_idle_seconds() >= 1.5
+
+    def _refresh_unattended_fg_bypass(self) -> bool:
+        """检查并维护无人值守前景绕过状态；若检测到用户操作或已释放前台则立即退出绕过。"""
+        if not self._unattended_fg_bypass:
+            return False
+        if not screen.handle.isActive:
+            self._set_handle_fg_bypass(False)
+            self._border_offset_cache = None
+            log.info("游戏已切回后台，退出无人值守前景绕过")
+            return False
+        if not self._unattended_mode or screen.handle.is_user_dragging_window() or self._get_user_idle_seconds() < 1.5:
+            self._set_handle_fg_bypass(False)
+            log.info("检测到用户操作或已退出无人值守模式，已恢复前台并暂停")
+            return False
+        return True
 
     def _demote_auto_launched_foreground_if_needed(self) -> bool:
         """在自动冷启动/重启宽限期内，若无人操作却弹出前台，则自动退回后台。"""
@@ -726,12 +787,17 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             and screen.handle.isActive
             and monotonic() <= self._auto_launch_grace_until
             and not screen.handle.is_user_dragging_window()
-            and self._get_user_idle_seconds() >= 1.5
         ):
-            log.info("检测到刚冷启动/重启的游戏窗口自动弹出前台，已自动退回无抢鼠标后台模式")
-            screen.handle.send_to_background()
-            self._border_offset_cache = None
-            return True
+            idle_s = self._get_user_idle_seconds()
+            if idle_s >= 1.5:
+                allow_alt = self._unattended_mode and idle_s >= 10.0
+                ok = self._send_to_background_tracked(idle_before=idle_s, allow_alt_unlock=allow_alt)
+                self._border_offset_cache = None
+                if ok:
+                    log.info("检测到刚冷启动/重启的游戏窗口自动弹出前台，已自动退回无抢鼠标后台模式")
+                else:
+                    log.warning("检测到刚冷启动/重启的游戏窗口自动弹出前台，但暂未成功释放前台焦点")
+                return ok
         return False
 
     def _get_border_offset(self, hwnd: int) -> tuple[int, int]:
@@ -744,8 +810,10 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def set_pause(self) -> None:
         super().set_pause()
-        if self.is_pause and screen.handle.isStealthBackground:
-            screen.handle.set_stealth_background(False)
+        if self.is_pause:
+            self._set_handle_fg_bypass(False)
+            if screen.handle.isStealthBackground:
+                screen.handle.set_stealth_background(False)
 
     def _ensure_stealth(self) -> None:
         if screen.handle.hwnd == 0:
@@ -759,25 +827,63 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def _wait_until_background(self) -> None:
         """若用户主动将游戏点开到前台，则自动暂停一切输入（不抢鼠标、不闪现、不触发卡死重启），
-        待用户切回其他软件或最小化游戏后自动恢复无抢鼠标后台挂机。"""
+        待用户切回其他软件或最小化游戏后自动恢复无抢鼠标后台挂机。
+
+        无人值守模式下若长期无操作且系统持续拒绝释放前台焦点，则保持隐身穿透停泊状态继续执行，
+        避免定时任务空等数小时；一旦检测到用户键鼠操作立即退出绕过并恢复前台暂停。
+        """
+        if self._refresh_unattended_fg_bypass():
+            now = monotonic()
+            if now - self._last_fg_bypass_retry >= 30.0:
+                self._last_fg_bypass_retry = now
+                idle_s = self._get_user_idle_seconds()
+                ok = self._send_to_background_tracked(idle_before=idle_s, allow_alt_unlock=True, quiet=True)
+                if ok or not screen.handle.isActive:
+                    self._set_handle_fg_bypass(False)
+                    self._border_offset_cache = None
+                    log.info("游戏已切回后台，退出无人值守前景绕过")
+            return
+
         self._demote_auto_launched_foreground_if_needed()
         announced = False
         pause_started_at = monotonic()
         last_demote_attempt = pause_started_at
+        failed_attempts = 0
         while screen.handle.hwnd != 0 and (screen.handle.isActive or screen.handle.is_user_dragging_window()):
-            if (
-                monotonic() - last_demote_attempt >= 3.0
-                and self._should_retry_auto_background(pause_started_at)
-            ):
-                last_demote_attempt = monotonic()
-                log.info("无人操作且处于自动启动/定时运行模式，重试将游戏窗口退回无抢鼠标后台")
-                screen.handle.send_to_background()
+            now = monotonic()
+            idle_s = self._get_user_idle_seconds()
+            unattended_idle = (
+                self._unattended_mode and idle_s >= 10.0 and not screen.handle.is_user_dragging_window()
+            )
+            if now - last_demote_attempt >= 3.0 and self._should_retry_auto_background(pause_started_at):
+                last_demote_attempt = now
+                should_log = failed_attempts == 0 or (now - self._last_demote_log_at) >= 60.0
+                if should_log:
+                    self._last_demote_log_at = now
+                    log.info("无人操作且处于自动启动/定时运行模式，重试将游戏窗口退回无抢鼠标后台")
+                ok = self._send_to_background_tracked(
+                    idle_before=idle_s,
+                    allow_alt_unlock=unattended_idle,
+                    quiet=not should_log,
+                )
                 self._border_offset_cache = None
-                if not screen.handle.isActive:
+                if ok or not screen.handle.isActive:
                     break
-            if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
+                failed_attempts += 1
+                if unattended_idle and failed_attempts >= 2 and not screen.handle.isMinimized:
+                    self._set_handle_fg_bypass(True)
+                    self._last_fg_bypass_retry = monotonic()
+                    self._ensure_stealth()
+                    screen.handle.park_offscreen()
+                    log.warning(
+                        "无人值守模式下系统持续未释放前台焦点，保持隐身后台并继续执行（检测到键鼠操作时自动恢复前台并暂停）"
+                    )
+                    return
+            # 无人值守且无人操作时不要反复撤掉隐身把游戏拉回屏幕，避免每 3 秒闪烁一次。
+            if not unattended_idle and (screen.handle.isStealthBackground or screen.handle.isOffscreenParked):
                 screen.handle.set_stealth_background(False)
-            screen.handle.sync_user_resting_pos()
+            if not unattended_idle:
+                screen.handle.sync_user_resting_pos()
             if not announced:
                 log.info("游戏窗口位于前台，已自动暂停操作（切回其他软件或最小化游戏后自动继续）")
                 announced = True
@@ -793,7 +899,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     def _park_window(self) -> None:
         if screen.handle.hwnd == 0:
             return
-        if screen.handle.isActive:
+        if screen.handle.isActive and not self._should_ignore_foreground():
             screen.handle.set_stealth_background(False)
         else:
             screen.handle.park_offscreen()
@@ -825,8 +931,9 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
         """绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时自动保持可见且不打扰。"""
+        self._refresh_unattended_fg_bypass()
         self._demote_auto_launched_foreground_if_needed()
-        if screen.handle.isActive:
+        if screen.handle.isActive and not self._should_ignore_foreground():
             if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
                 screen.handle.set_stealth_background(False)
             screen.handle.sync_user_resting_pos()
@@ -1134,28 +1241,29 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         log.debug(msg, stacklevel=2)
         hold_duration = max(0.04, float(cfg.config.mouse_down_duration or 0.045))
         self._wait_until_background()
+        ignore_fg = self._should_ignore_foreground()
         self._ensure_stealth()
         pressed = False
         try:
             self.set_active()
             for i in range(times):
-                if screen.handle.isActive:
+                if screen.handle.isActive and not ignore_fg:
                     break
                 self._set_window_pos(x, y)
                 self._send_mouse_move(x, y, 0)
-                if not self._hold_aligned(x, y, 0.015 if i == 0 else 0.01, abort_on_active=True):
+                if not self._hold_aligned(x, y, 0.015 if i == 0 else 0.01, abort_on_active=not ignore_fg):
                     break
                 self._set_window_pos(x, y)
                 self.mouse_down(x, y)
                 pressed = True
-                aborted = not self._hold_aligned(x, y, hold_duration, abort_on_active=True)
-                if not aborted and not screen.handle.isActive:
+                aborted = not self._hold_aligned(x, y, hold_duration, abort_on_active=not ignore_fg)
+                if not aborted and (ignore_fg or not screen.handle.isActive):
                     self._set_window_pos(x, y)
                 self.mouse_up(x, y)
                 pressed = False
                 if aborted:
                     break
-                if not self._hold_aligned(x, y, 0.02, abort_on_active=True):
+                if not self._hold_aligned(x, y, 0.02, abort_on_active=not ignore_fg):
                     break
         finally:
             if pressed:

@@ -197,7 +197,7 @@ class ScreenShot:
                 raise withOutGameWinError("未找到游戏窗口句柄，无法截图")
             if screen.handle.isMinimized:
                 raise ValueError("窗口最小化，无法截图")
-            if screen.handle.isActive:
+            if screen.handle.isActive and not getattr(screen.handle, "unattended_foreground_bypass", False):
                 if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
                     screen.handle.set_stealth_background(False)
                 elif screen.handle.isTransparent:

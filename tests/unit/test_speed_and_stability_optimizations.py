@@ -920,3 +920,181 @@ def test_window_move_unattended_retries_demotion_inside_wait_loop(monkeypatch) -
 
     fake_handle.send_to_background.assert_called_once()
     assert fake_handle.active is False
+
+
+def test_handle_send_to_background_alt_unlock_and_failure_diagnostic(monkeypatch) -> None:
+    screen_mod = importlib.import_module("module.game_and_screen.screen")
+    h = screen_mod.Handle()
+    state = {"active": True, "alt_taps": 0, "try_calls": []}
+    warnings: list[str] = []
+
+    monkeypatch.setattr(screen_mod.cfg.config, "background_click", True)
+    monkeypatch.setattr(screen_mod, "sleep", lambda _s: None)
+    monkeypatch.setattr(screen_mod.Handle, "hwnd", property(lambda _self: 12345))
+    monkeypatch.setattr(screen_mod.Handle, "isActive", property(lambda _self: state["active"]))
+    monkeypatch.setattr(screen_mod.Handle, "isMinimized", property(lambda _self: False))
+    monkeypatch.setattr(h, "_find_focus_targets", lambda _exclude: [777])
+    monkeypatch.setattr(h, "set_stealth_background", lambda enabled=True: None)
+    monkeypatch.setattr(h, "park_offscreen", lambda: None)
+    monkeypatch.setattr(h, "restore", lambda: None)
+
+    def fake_try(fg_hwnd, target_hwnd):
+        state["try_calls"].append((fg_hwnd, target_hwnd, state["alt_taps"]))
+        if state["alt_taps"] >= 1:
+            state["active"] = False
+            return True, 0
+        return False, 5
+
+    def fake_tap():
+        state["alt_taps"] += 1
+        h.last_synthetic_alt_tick = 424242
+
+    monkeypatch.setattr(h, "_try_focus_target", fake_try)
+    monkeypatch.setattr(h, "_tap_alt_for_foreground_unlock", fake_tap)
+    monkeypatch.setattr(screen_mod.win32gui, "ShowWindow", lambda _h, _c: None)
+    monkeypatch.setattr(screen_mod.win32gui, "GetForegroundWindow", lambda: 12345)
+    monkeypatch.setattr(screen_mod.log, "warning", warnings.append)
+
+    assert h.send_to_background(allow_alt_unlock=True) is True
+    assert state["alt_taps"] == 1
+    assert state["try_calls"] == [(12345, 777, 0), (12345, 777, 1)]
+    assert h.last_synthetic_alt_tick == 424242
+    assert warnings == []
+
+    # When both normal and alt passes plus SW_MINIMIZE fail, logs diagnostic once unless quiet=True.
+    state["active"] = True
+    state["alt_taps"] = 0
+    monkeypatch.setattr(h, "_try_focus_target", lambda _f, _t: (False, 5))
+    assert h.send_to_background(allow_alt_unlock=True, quiet=False) is False
+    assert len(warnings) == 1
+    assert "fg=12345" in warnings[0]
+    assert h.send_to_background(allow_alt_unlock=True, quiet=True) is False
+    assert len(warnings) == 1
+
+
+def test_window_move_unattended_foreground_bypass_and_user_yield(monkeypatch) -> None:
+    input_mod = importlib.import_module("module.automation.input_handlers.input")
+    inp = WindowMoveInput()
+
+    class FakeHandle:
+        def __init__(self):
+            self.hwnd = 999
+            self.isStealthBackground = True
+            self.isOffscreenParked = True
+            self.isMinimized = False
+            self.active = True
+            self.unattended_foreground_bypass = False
+            self.last_synthetic_alt_tick = 1000
+            self.set_stealth_background = MagicMock()
+            self.park_offscreen = MagicMock()
+            self.sync_user_resting_pos = MagicMock()
+            self.send_to_background = MagicMock(return_value=False)
+
+        def set_unattended_foreground_bypass(self, enabled: bool) -> None:
+            self.unattended_foreground_bypass = bool(enabled)
+
+        @property
+        def isActive(self) -> bool:
+            return self.active
+
+        def is_user_dragging_window(self) -> bool:
+            return False
+
+    fake_handle = FakeHandle()
+    clock = {"now": 100.0}
+    idle = {"val": 60.0}
+    mouse_events: list[str] = []
+
+    monkeypatch.setattr(input_mod.screen, "handle", fake_handle)
+    monkeypatch.setattr(input_mod, "sleep", lambda s: clock.__setitem__("now", clock["now"] + max(s, 3.1)))
+    monkeypatch.setattr(input_mod, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(inp, "_get_user_idle_seconds", lambda: idle["val"])
+    monkeypatch.setattr(inp, "set_active", MagicMock())
+    monkeypatch.setattr(inp, "_set_window_pos", MagicMock())
+    monkeypatch.setattr(inp, "_send_mouse_move", MagicMock())
+    monkeypatch.setattr(inp, "mouse_down", MagicMock(side_effect=lambda *_a: mouse_events.append("down")))
+    monkeypatch.setattr(inp, "mouse_up", MagicMock(side_effect=lambda *_a: mouse_events.append("up")))
+    monkeypatch.setattr(inp, "wait_pause", MagicMock())
+    monkeypatch.setattr(inp, "_hold_aligned", lambda *_a, **_kw: True)
+
+    inp._auto_launch_grace_until = 0.0
+    inp.set_unattended_mode(True)
+    try:
+        # Advance into bypass after 2 failed unattended send_to_background attempts.
+        inp._wait_until_background()
+        assert fake_handle.send_to_background.call_count == 2
+        assert fake_handle.unattended_foreground_bypass is True
+        # Must NOT strip stealth while unattended & idle.
+        assert all(c.args != (False,) for c in fake_handle.set_stealth_background.call_args_list)
+
+        # Clicks and mouse_to_blank must proceed invisibly without stalling.
+        inp.mouse_click(100, 100)
+        assert mouse_events == ["down", "up"]
+        assert all(c.args != (False,) for c in fake_handle.set_stealth_background.call_args_list)
+        inp.mouse_to_blank()
+        assert all(c.args != (False,) for c in fake_handle.set_stealth_background.call_args_list)
+
+        # The instant user activity appears (idle < 1.5s), bypass clears and stealth drops.
+        idle["val"] = 0.2
+        inp.mouse_to_blank()
+        assert fake_handle.unattended_foreground_bypass is False
+        fake_handle.set_stealth_background.assert_called_with(False)
+    finally:
+        inp.set_unattended_mode(False)
+
+
+def test_window_move_synthetic_alt_tick_preserves_idle_time(monkeypatch) -> None:
+    input_mod = importlib.import_module("module.automation.input_handlers.input")
+    inp = WindowMoveInput()
+    clock = {"now": 200.0}
+    win_tick = {"tick": 50000, "last": 45000}
+
+    monkeypatch.setattr(input_mod, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(input_mod.win32api, "GetTickCount", lambda: win_tick["tick"])
+    monkeypatch.setattr(input_mod.win32api, "GetLastInputInfo", lambda: win_tick["last"])
+
+    inp._synthetic_input_state = (45000, 120.0, 200.0)
+    clock["now"] = 205.0
+    assert inp._get_user_idle_seconds() == 125.0
+
+    # Any real user input advances GetLastInputInfo() and immediately invalidates the synthetic snapshot.
+    win_tick["last"] = 49900
+    assert inp._get_user_idle_seconds() == 0.1
+    assert inp._synthetic_input_state is None
+
+
+def test_background_screenshot_keeps_stealth_during_unattended_fg_bypass() -> None:
+    fake_handle = SimpleNamespace(
+        hwnd=12345,
+        isMinimized=False,
+        isActive=True,
+        isStealthBackground=True,
+        isOffscreenParked=True,
+        isTransparent=True,
+        unattended_foreground_bypass=True,
+        set_stealth_background=MagicMock(),
+        set_window_transparent=MagicMock(),
+        sync_user_resting_pos=MagicMock(),
+        rect=lambda client=True: (0, 0, 100, 100),
+    )
+    fake_dc = MagicMock()
+    fake_save_dc = MagicMock()
+    fake_dc.CreateCompatibleDC.return_value = fake_save_dc
+    fake_bmp = MagicMock()
+    fake_bmp.CreateCompatibleBitmap.side_effect = RuntimeError("stop after stealth check")
+
+    with (
+        patch("module.automation.screenshot.screen.handle", fake_handle),
+        patch("module.automation.screenshot.win32gui.GetWindowDC", return_value=99),
+        patch("module.automation.screenshot.win32ui.CreateDCFromHandle", return_value=fake_dc),
+        patch("module.automation.screenshot.win32ui.CreateBitmap", return_value=fake_bmp),
+        patch("module.automation.screenshot.win32gui.DeleteObject"),
+        patch("module.automation.screenshot.win32gui.ReleaseDC"),
+    ):
+        try:
+            ScreenShot.background_screenshot(gray=True)
+        except RuntimeError:
+            pass
+
+    fake_handle.set_stealth_background.assert_not_called()
+    fake_handle.set_window_transparent.assert_not_called()
