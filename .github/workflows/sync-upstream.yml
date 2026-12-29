@@ -20,6 +20,7 @@ on:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       should_release: ${{ steps.plan.outputs.should_release }}
       release_tag: ${{ steps.plan.outputs.release_tag }}
@@ -148,25 +149,93 @@ jobs:
       version: ${{ needs.sync.outputs.release_tag }}
 
   release:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: [sync, build]
     if: needs.sync.outputs.should_release == 'true'
     steps:
       - name: Download Artifact
+        timeout-minutes: 5
         uses: actions/download-artifact@main
         with:
           path: release/
           merge-multiple: true
 
       - name: Publish Fork Release
-        uses: softprops/action-gh-release@v2
-        with:
-          name: ${{ needs.sync.outputs.release_tag }} (Sync ${{ needs.sync.outputs.upstream_tag }})
-          tag_name: ${{ needs.sync.outputs.release_tag }}
-          target_commitish: ${{ needs.sync.outputs.target_sha }}
-          generate_release_notes: true
-          make_latest: true
-          files: |
-            release/*
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fail_on_unmatched_files: true
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.sync.outputs.release_tag }}
+          RELEASE_NAME: "${{ needs.sync.outputs.release_tag }} (Sync ${{ needs.sync.outputs.upstream_tag }})"
+          TARGET_SHA: ${{ needs.sync.outputs.target_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release/*)
+          files=()
+          for item in "${assets[@]}"; do
+            if [[ -f "$item" ]]; then
+              files+=("$item")
+            fi
+          done
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "::error::No release files matched release/*"
+            exit 1
+          fi
+
+          # Create a draft release first (idempotent across retries) so users never see
+          # a half-published release missing its archive if asset upload stalls.
+          if ! gh release view "$RELEASE_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo "Creating draft release $RELEASE_TAG at $TARGET_SHA..."
+            gh release create "$RELEASE_TAG" \
+              --repo "$GH_REPO" \
+              --draft \
+              --target "$TARGET_SHA" \
+              --title "$RELEASE_NAME" \
+              --generate-notes
+          else
+            echo "Release $RELEASE_TAG already exists; reusing for asset upload."
+          fi
+
+          # Upload each asset with a hard per-attempt timeout and exponential backoff.
+          for asset in "${files[@]}"; do
+            asset_name="$(basename "$asset")"
+            expected_size="$(stat -c%s "$asset")"
+            uploaded=false
+            for attempt in 1 2 3 4; do
+              echo "Uploading $asset_name (${expected_size} bytes), attempt ${attempt}/4..."
+              if timeout --kill-after=15 180 gh release upload "$RELEASE_TAG" "$asset" --repo "$GH_REPO" --clobber; then
+                actual_size="$(
+                  gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets \
+                    --jq ".assets[] | select(.name == \"${asset_name}\") | .size" | head -n 1
+                )"
+                if [[ "$actual_size" == "$expected_size" ]]; then
+                  echo "Verified $asset_name (${actual_size} bytes)."
+                  uploaded=true
+                  break
+                fi
+                echo "::warning::Size mismatch for $asset_name (expected=$expected_size, actual=${actual_size:-missing}); retrying..."
+              else
+                echo "::warning::Upload failed or timed out for $asset_name on attempt $attempt."
+              fi
+              if [[ "$attempt" -lt 4 ]]; then
+                backoff=$((attempt * 10))
+                echo "Waiting ${backoff}s before retry..."
+                sleep "$backoff"
+              fi
+            done
+            if [[ "$uploaded" != "true" ]]; then
+              echo "::error::Failed to upload $asset_name after 4 attempts."
+              exit 1
+            fi
+          done
+
+          # Publish atomically and mark as latest once all assets are verified.
+          echo "Publishing release $RELEASE_TAG as latest..."
+          gh release edit "$RELEASE_TAG" \
+            --repo "$GH_REPO" \
+            --title "$RELEASE_NAME" \
+            --draft=false \
+            --latest
