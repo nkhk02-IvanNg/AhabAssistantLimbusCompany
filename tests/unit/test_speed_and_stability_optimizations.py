@@ -570,7 +570,7 @@ def test_game_start_and_screen_init_handle_avoid_triple_launch(monkeypatch) -> N
     monkeypatch.setattr(game, "start_game", start_mock)
     monkeypatch.setattr(screen_mod, "sleep", lambda _t: None)
 
-    def fake_init_handle(_title=None):
+    def fake_init_handle(_title=None, **_kwargs):
         hwnd_calls["count"] += 1
         scr.handle._hwnd = 777 if hwnd_calls["count"] >= 3 else 0
 

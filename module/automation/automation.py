@@ -50,6 +50,7 @@ class Automation(metaclass=SingletonMeta):
         self._input_lock = threading.RLock()
         self._interaction_gate = threading.Event()
         self._interaction_gate.set()
+        self._unattended_mode = False
 
         self.init_input()
 
@@ -120,6 +121,14 @@ class Automation(metaclass=SingletonMeta):
                 method = self._run_business_interaction(name)
                 setattr(self, name, method)
         self.memory_protection = cfg.memory_protection
+        if hasattr(self.input_handler, "set_unattended_mode"):
+            self.input_handler.set_unattended_mode(self._unattended_mode)
+
+    def set_unattended_mode(self, enabled: bool) -> None:
+        """同步定时/命令行无人值守模式状态到当前及后续重建的输入处理器。"""
+        self._unattended_mode = bool(enabled)
+        if hasattr(self.input_handler, "set_unattended_mode"):
+            self.input_handler.set_unattended_mode(self._unattended_mode)
 
     def suspend_interactions(self) -> None:
         """暂时阻止业务线程继续点击。"""

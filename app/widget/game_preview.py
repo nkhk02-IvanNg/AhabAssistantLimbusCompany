@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ctypes import windll
+from time import monotonic
 
 import win32con
 import win32gui
@@ -11,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from module.config import cfg
 from module.game_and_screen import screen
 from module.logger import log
 
@@ -27,6 +29,7 @@ class GamePreviewWindow(QWidget):
         self.resize(640, 396)
         self.setMinimumSize(320, 210)
         self._pinned = False
+        self._last_probe_at = 0.0
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -175,8 +178,19 @@ class GamePreviewWindow(QWidget):
                 except Exception:
                     pass
 
+    def _resolve_live_hwnd(self) -> int:
+        """无日志刷屏地获取当前存活的游戏窗口句柄，未启动时节流探测避免高频 EnumWindows。"""
+        cached = getattr(screen.handle, "_hwnd", 0)
+        if cached and win32gui.IsWindow(cached):
+            return cached
+        now = monotonic()
+        if now - self._last_probe_at < 1.0:
+            return 0
+        self._last_probe_at = now
+        return screen.handle.init_handle(cfg.game_title_name, log_on_miss=False)
+
     def _refresh_frame(self) -> None:
-        hwnd = screen.handle.hwnd
+        hwnd = self._resolve_live_hwnd()
         if hwnd == 0 or not win32gui.IsWindow(hwnd):
             self._status_label.setText("等待游戏启动...")
             return

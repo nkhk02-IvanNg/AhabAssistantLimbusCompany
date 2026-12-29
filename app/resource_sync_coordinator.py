@@ -21,6 +21,7 @@ from module.resource_sync import (
     ResourceSyncPlan,
     ResourceSyncService,
 )
+from module.update.check_update import DEFAULT_REPO_OWNER
 
 
 class ResourceSyncCoordinator(QObject):
@@ -166,7 +167,22 @@ class ResourceSyncCoordinator(QObject):
         返回:
             若允许继续执行资源同步则返回 True，否则返回 False。
         """
-        # 第一步：测试版不参与图片资源同步，直接放行启动链路。
+        # 第一步：Fork 构建持续合并 upstream/main 并随软件发布包同步最新图片；
+        # 上游资源仓库仅在官方正式发版时更新，比对会误删 Fork 已包含的新增图片，故跳过上游资源同步。
+        if DEFAULT_REPO_OWNER != "KIYI671":
+            log.info("当前为 Fork 构建版本，图片资源已随发布包同步，已跳过上游图片资源同步")
+            if notify_user:
+                self._show_resource_sync_infobar(
+                    level="info",
+                    title=QCoreApplication.translate("ResourceSyncCoordinator", "已跳过上游图片资源同步"),
+                    content=QCoreApplication.translate(
+                        "ResourceSyncCoordinator",
+                        "当前为 Fork 构建版本，图片资源已随软件发布包同步，跳过上游清单比对以避免误删新增图片",
+                    ),
+                )
+            return False
+
+        # 第二步：测试版不参与图片资源同步，直接放行启动链路。
         if getattr(update_thread, "is_prerelease", False):
             log.info(f"当前软件版本 {cfg.version} 为测试版本，跳过图片资源同步")
             if notify_user:

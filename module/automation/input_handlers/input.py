@@ -729,6 +729,8 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         return ok
 
     def _should_retry_auto_background(self, pause_started_at: float) -> bool:
+        if self.is_pause:
+            return False
         if screen.handle.hwnd == 0 or not screen.handle.isActive:
             return False
         if screen.handle.is_user_dragging_window():
@@ -743,15 +745,19 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
     def _get_user_idle_seconds(self) -> float:
         """返回距离用户最后一次物理键鼠操作的秒数（排除脚本自身发送的 Alt 解锁输入）。"""
         try:
-            tick = win32api.GetTickCount()
+            # 先读 GetLastInputInfo 再读 GetTickCount，避免用户刚好在两次调用间隙操作导致 tick < last 绕回 49.7 天。
             last = win32api.GetLastInputInfo()
+            tick = win32api.GetTickCount()
             syn = self._synthetic_input_state
             if syn is not None:
                 syn_tick, syn_idle_base, syn_recorded_at = syn
                 if int(last) == syn_tick:
                     return syn_idle_base + max(0.0, monotonic() - syn_recorded_at)
                 self._synthetic_input_state = None
-            return ((tick - last) & 0xFFFFFFFF) / 1000.0
+            diff_ms = (tick - last) & 0xFFFFFFFF
+            if diff_ms >= 0x80000000:
+                return 0.0
+            return diff_ms / 1000.0
         except Exception:
             return 0.0
 
@@ -812,7 +818,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         super().set_pause()
         if self.is_pause:
             self._set_handle_fg_bypass(False)
-            if screen.handle.isStealthBackground:
+            if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
                 screen.handle.set_stealth_background(False)
 
     def _ensure_stealth(self) -> None:
@@ -853,7 +859,10 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             now = monotonic()
             idle_s = self._get_user_idle_seconds()
             unattended_idle = (
-                self._unattended_mode and idle_s >= 10.0 and not screen.handle.is_user_dragging_window()
+                not self.is_pause
+                and self._unattended_mode
+                and idle_s >= 10.0
+                and not screen.handle.is_user_dragging_window()
             )
             if now - last_demote_attempt >= 3.0 and self._should_retry_auto_background(pause_started_at):
                 last_demote_attempt = now
@@ -891,10 +900,11 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             sleep(0.1)
         if announced:
             self._border_offset_cache = None
-            if not screen.handle.isMinimized:
-                screen.handle.sync_user_resting_pos()
-            self.restore_time = time()
-            log.info("游戏已切回后台，自动恢复无抢鼠标后台挂机")
+            if screen.handle.hwnd != 0:
+                if not screen.handle.isMinimized:
+                    screen.handle.sync_user_resting_pos()
+                self.restore_time = time()
+                log.info("游戏已切回后台，自动恢复无抢鼠标后台挂机")
 
     def _park_window(self) -> None:
         if screen.handle.hwnd == 0:
@@ -909,17 +919,27 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         if not hwnd:
             return
         long_position = win32api.MAKELONG(int(x), int(y))
-        if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
-        else:
-            win32gui.SendMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
+        try:
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
+            else:
+                win32gui.SendMessage(hwnd, win32con.WM_MOUSEMOVE, buttons, long_position)
+        except PyWinTypesError as e:
+            if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                log.debug(f"发送鼠标移动消息时窗口句柄已失效: {e}")
+                return
+            raise
 
     def _hold_aligned(self, x: int, y: int, duration: float, *, abort_on_active: bool = False) -> bool:
+        if screen.handle.hwnd == 0:
+            return False
         if duration <= 0:
             return not (abort_on_active and screen.handle.isActive)
         end_time = perf_counter() + duration
         last_cursor = self.get_mouse_position()
         while perf_counter() < end_time:
+            if screen.handle.hwnd == 0:
+                return False
             if abort_on_active and screen.handle.isActive:
                 return False
             cur_cursor = self.get_mouse_position()
@@ -931,8 +951,14 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def mouse_to_blank(self, coordinate=(1, 1), move_back=False) -> None:
         """绝不移动物理鼠标：后台时停泊到屏幕外；用户点开前台时自动保持可见且不打扰。"""
+        if screen.handle.hwnd == 0:
+            self.wait_pause()
+            return
         self._refresh_unattended_fg_bypass()
         self._demote_auto_launched_foreground_if_needed()
+        if screen.handle.hwnd == 0:
+            self.wait_pause()
+            return
         if screen.handle.isActive and not self._should_ignore_foreground():
             if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
                 screen.handle.set_stealth_background(False)
@@ -947,14 +973,17 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def mouse_scroll(self, direction: int = -3) -> bool:
         """通过 WM_MOUSEWHEEL 在后台执行滚轮缩放（前台时自动暂停等待）。"""
-        hwnd = screen.handle.hwnd
-        if not hwnd:
+        if not screen.handle.hwnd:
             return False
         if direction <= 0:
             log.debug("鼠标滚动滚轮，远离界面", stacklevel=2)
         else:
             log.debug("鼠标滚动滚轮，拉近界面", stacklevel=2)
         self._wait_until_background()
+        hwnd = screen.handle.hwnd
+        if not hwnd:
+            return False
+        ignore_fg = self._should_ignore_foreground()
         cx = max(1, screen.handle.width(True) // 2)
         cy = max(1, screen.handle.height(True) // 2)
         wheel_delta = (int(direction) * 120) & 0xFFFF
@@ -964,14 +993,21 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             self._set_window_pos(cx, cy)
             self.set_active()
             self._send_mouse_move(cx, cy, 0)
-            self._hold_aligned(cx, cy, 0.02)
+            if not self._hold_aligned(cx, cy, 0.02, abort_on_active=not ignore_fg):
+                return False
             mx, my = self.get_mouse_position()
             lparam = win32api.MAKELONG(int(mx), int(my))
-            if self.use_post_message:
-                win32api.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
-            else:
-                win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
-            self._hold_aligned(cx, cy, 0.05)
+            try:
+                if self.use_post_message:
+                    win32api.PostMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
+                else:
+                    win32gui.SendMessage(hwnd, win32con.WM_MOUSEWHEEL, wparam, lparam)
+            except PyWinTypesError as e:
+                if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                    log.debug(f"发送滚轮消息时窗口句柄已失效: {e}")
+                    return False
+                raise
+            self._hold_aligned(cx, cy, 0.05, abort_on_active=not ignore_fg)
         finally:
             self._park_window()
         self.wait_pause()
@@ -982,68 +1018,107 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         end_x, end_y = x + dx, y + dy
         settle = drag_time * 0.3 if drag_time * 0.3 > 0.5 else 0.5
         self._wait_until_background()
+        if screen.handle.hwnd == 0:
+            return
+        ignore_fg = self._should_ignore_foreground()
         self._ensure_stealth()
+        pressed = False
+        release_pos = (x, y)
         try:
             self._set_window_pos(x, y)
             self.set_active()
             self._send_mouse_move(x, y, 0)
-            self._hold_aligned(x, y, 0.02)
+            if not self._hold_aligned(x, y, 0.02, abort_on_active=not ignore_fg):
+                return
             self._set_window_pos(x, y)
             self.mouse_down(x, y)
-            self._hold_aligned(x, y, 0.02)
-            self._window_move_between(x, y, end_x, end_y, duration=drag_time, dragging=True)
-            self._hold_aligned(end_x, end_y, settle)
-            self._set_window_pos(end_x, end_y)
-            self.mouse_up(end_x, end_y)
-            self._hold_aligned(end_x, end_y, 0.04)
+            pressed = True
+            if self._hold_aligned(x, y, 0.02, abort_on_active=not ignore_fg):
+                release_pos = self._window_move_between(
+                    x, y, end_x, end_y, duration=drag_time, dragging=True, abort_on_active=not ignore_fg
+                )
+                self._hold_aligned(release_pos[0], release_pos[1], settle, abort_on_active=not ignore_fg)
+            if ignore_fg or not screen.handle.isActive:
+                self._set_window_pos(*release_pos)
+            self.mouse_up(*release_pos)
+            pressed = False
+            self._hold_aligned(release_pos[0], release_pos[1], 0.04, abort_on_active=not ignore_fg)
         finally:
+            if pressed:
+                self.mouse_up(*release_pos)
             self._park_window()
 
     def mouse_swipe_for_scroll(self, x, y, duration=0.3, dx=0, dy=0, move_back=True) -> None:
         plan, settle_duration = build_windows_scroll_swipe_plan(x, y, dx, dy, duration)
         start_x, start_y = int(plan[0][0][0]), int(plan[0][0][1])
         self._wait_until_background()
+        if screen.handle.hwnd == 0:
+            return
+        ignore_fg = self._should_ignore_foreground()
         self._ensure_stealth()
+        pressed = False
+        prev_x, prev_y = start_x, start_y
         try:
             self._set_window_pos(start_x, start_y)
             self.set_active()
             self._send_mouse_move(start_x, start_y, 0)
-            self._hold_aligned(start_x, start_y, 0.02)
+            if not self._hold_aligned(start_x, start_y, 0.02, abort_on_active=not ignore_fg):
+                return
             self._set_window_pos(start_x, start_y)
             self.mouse_down(start_x, start_y)
-            prev_x, prev_y = start_x, start_y
+            pressed = True
             for point, move_duration in plan[1:]:
                 nx, ny = int(point[0]), int(point[1])
-                self._window_move_between(prev_x, prev_y, nx, ny, duration=move_duration, dragging=True)
-                prev_x, prev_y = nx, ny
+                prev_x, prev_y = self._window_move_between(
+                    prev_x, prev_y, nx, ny, duration=move_duration, dragging=True, abort_on_active=not ignore_fg
+                )
+                if screen.handle.hwnd == 0 or (not ignore_fg and screen.handle.isActive):
+                    break
             if settle_duration:
-                self._hold_aligned(prev_x, prev_y, settle_duration)
-            self._set_window_pos(prev_x, prev_y)
+                self._hold_aligned(prev_x, prev_y, settle_duration, abort_on_active=not ignore_fg)
+            if ignore_fg or not screen.handle.isActive:
+                self._set_window_pos(prev_x, prev_y)
             self.mouse_up(prev_x, prev_y)
-            self._hold_aligned(prev_x, prev_y, 0.04)
+            pressed = False
+            self._hold_aligned(prev_x, prev_y, 0.04, abort_on_active=not ignore_fg)
         finally:
+            if pressed:
+                self.mouse_up(prev_x, prev_y)
             self._park_window()
 
     def mouse_drag_down(self, x, y, reverse=1, move_back=True) -> None:
         scale = cfg.set_win_size / 1080
         x, y = int(x), int(y)
+        self._wait_until_background()
+        if screen.handle.hwnd == 0:
+            return
         client_h = screen.handle.height(True) or int(cfg.set_win_size)
         end_y = max(20, min(client_h - 30, y + int(500 * scale * reverse)))
-        self._wait_until_background()
+        ignore_fg = self._should_ignore_foreground()
         self._ensure_stealth()
+        pressed = False
+        release_pos = (x, y)
         try:
             self._set_window_pos(x, y)
             self.set_active()
             self._send_mouse_move(x, y, 0)
-            self._hold_aligned(x, y, 0.02)
+            if not self._hold_aligned(x, y, 0.02, abort_on_active=not ignore_fg):
+                return
             self._set_window_pos(x, y)
             self.mouse_down(x, y)
-            self._window_move_between(x, y, x, end_y, duration=0.6, dragging=True)
-            self._hold_aligned(x, end_y, 0.05)
-            self._set_window_pos(x, end_y)
-            self.mouse_up(x, end_y)
-            self._hold_aligned(x, end_y, 0.04)
+            pressed = True
+            release_pos = self._window_move_between(
+                x, y, x, end_y, duration=0.6, dragging=True, abort_on_active=not ignore_fg
+            )
+            self._hold_aligned(release_pos[0], release_pos[1], 0.05, abort_on_active=not ignore_fg)
+            if ignore_fg or not screen.handle.isActive:
+                self._set_window_pos(*release_pos)
+            self.mouse_up(*release_pos)
+            pressed = False
+            self._hold_aligned(release_pos[0], release_pos[1], 0.04, abort_on_active=not ignore_fg)
         finally:
+            if pressed:
+                self.mouse_up(*release_pos)
             self._park_window()
 
     def mouse_drag_link(self, position: list, drag_time=0.1, move_back=False) -> None:
@@ -1051,24 +1126,37 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
             return
         start_x, start_y = int(position[0][0]), int(position[0][1])
         self._wait_until_background()
+        if screen.handle.hwnd == 0:
+            return
+        ignore_fg = self._should_ignore_foreground()
         self._ensure_stealth()
+        pressed = False
+        prev_x, prev_y = start_x, start_y
         try:
             self._set_window_pos(start_x, start_y)
             self.set_active()
             self._send_mouse_move(start_x, start_y, 0)
-            self._hold_aligned(start_x, start_y, 0.02)
+            if not self._hold_aligned(start_x, start_y, 0.02, abort_on_active=not ignore_fg):
+                return
             self._set_window_pos(start_x, start_y)
             self.mouse_down(start_x, start_y)
-            prev_x, prev_y = start_x, start_y
+            pressed = True
             for pos in position[1:]:
                 nx, ny = int(pos[0]), int(pos[1])
-                self._window_move_between(prev_x, prev_y, nx, ny, duration=drag_time, dragging=True)
-                prev_x, prev_y = nx, ny
-            self._hold_aligned(prev_x, prev_y, 0.03)
-            self._set_window_pos(prev_x, prev_y)
+                prev_x, prev_y = self._window_move_between(
+                    prev_x, prev_y, nx, ny, duration=drag_time, dragging=True, abort_on_active=not ignore_fg
+                )
+                if screen.handle.hwnd == 0 or (not ignore_fg and screen.handle.isActive):
+                    break
+            self._hold_aligned(prev_x, prev_y, 0.03, abort_on_active=not ignore_fg)
+            if ignore_fg or not screen.handle.isActive:
+                self._set_window_pos(prev_x, prev_y)
             self.mouse_up(prev_x, prev_y)
-            self._hold_aligned(prev_x, prev_y, 0.04)
+            pressed = False
+            self._hold_aligned(prev_x, prev_y, 0.04, abort_on_active=not ignore_fg)
         finally:
+            if pressed:
+                self.mouse_up(prev_x, prev_y)
             self._park_window()
 
     def mouse_click_blank(self, coordinate=(1, 1), times=1, move_back=False) -> bool:
@@ -1076,8 +1164,7 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         log.debug(msg, stacklevel=2)
         x = coordinate[0] + random.randint(0, 10)
         y = coordinate[1] + random.randint(0, 10)
-        self.mouse_click(x, y, times=times)
-        return True
+        return self.mouse_click(x, y, times=times)
 
     def _window_move_between(
         self,
@@ -1088,24 +1175,32 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         duration: float = 0,
         *,
         dragging: bool = False,
-    ) -> None:
+        abort_on_active: bool = False,
+    ) -> tuple[int, int]:
         buttons = win32con.MK_LBUTTON if dragging else 0
+        if screen.handle.hwnd == 0 or (abort_on_active and screen.handle.isActive):
+            return (start_x, start_y)
         if duration <= 0.02:
             self._set_window_pos(target_x, target_y)
             self._send_mouse_move(target_x, target_y, buttons)
-            return
+            return (target_x, target_y)
         step_interval = 0.02
         steps = max(2, int(duration / step_interval))
+        last_pos = (start_x, start_y)
         for index in range(1, steps + 1):
+            if screen.handle.hwnd == 0 or (abort_on_active and screen.handle.isActive):
+                return last_pos
             step_start = perf_counter()
             ratio = index / steps
             ix = int(start_x + (target_x - start_x) * ratio)
             iy = int(start_y + (target_y - start_y) * ratio)
             self._set_window_pos(ix, iy)
             self._send_mouse_move(ix, iy, buttons)
+            last_pos = (ix, iy)
             remaining = step_interval - (perf_counter() - step_start)
             if remaining > 0.002:
                 sleep(remaining)
+        return last_pos
 
     @overload
     def _set_window_pos(self, x_or_pos: int, y: int) -> tuple[int, int]: ...
@@ -1155,38 +1250,62 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
                 screen.handle.restore()
                 sleep(0.2)
 
-            if self.use_post_message:
-                win32api.PostMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
-            else:
-                win32gui.SendMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
+            try:
+                if self.use_post_message:
+                    win32api.PostMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
+                else:
+                    win32gui.SendMessage(hwnd, win32con.WM_ACTIVATE, win32con.WA_ACTIVE, 0)
+            except PyWinTypesError as e:
+                if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                    log.debug(f"发送激活消息时窗口句柄已失效: {e}")
+                    return
+                raise
         else:
             log.error("未初始化hwnd")
 
     def key_down(self, key: str):
         """键盘按键按下"""
         hwnd = screen.handle.hwnd
+        if not hwnd:
+            return
         vk = key_list[key.lower()]
         wparam = self._make_key_wparam(vk)
         lparam = self._make_key_lparam(vk, key_up=False)
-        if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_KEYDOWN, wparam, lparam)
-        else:
-            win32api.SendMessage(hwnd, win32con.WM_KEYDOWN, wparam, lparam)
+        try:
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_KEYDOWN, wparam, lparam)
+            else:
+                win32api.SendMessage(hwnd, win32con.WM_KEYDOWN, wparam, lparam)
+        except PyWinTypesError as e:
+            if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                log.debug(f"发送按键按下消息时窗口句柄已失效: {e}")
+                return
+            raise
 
     def key_up(self, key: str):
         """键盘按键抬起"""
         hwnd = screen.handle.hwnd
+        if not hwnd:
+            return
         vk = key_list[key.lower()]
         wparam = self._make_key_wparam(vk)
         lparam = self._make_key_lparam(vk, key_up=True)
-        if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_KEYUP, wparam, lparam)
-        else:
-            win32api.SendMessage(hwnd, win32con.WM_KEYUP, wparam, lparam)
+        try:
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_KEYUP, wparam, lparam)
+            else:
+                win32api.SendMessage(hwnd, win32con.WM_KEYUP, wparam, lparam)
+        except PyWinTypesError as e:
+            if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                log.debug(f"发送按键抬起消息时窗口句柄已失效: {e}")
+                return
+            raise
 
     def key_press(self, key):
         """一次键盘按键操作"""
         self._wait_until_background()
+        if screen.handle.hwnd == 0:
+            return
         self.set_active()
         self.key_down(key)
         sleep(0.02)
@@ -1215,25 +1334,41 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
 
     def mouse_down(self, x, y):
         """鼠标左键按下"""
+        hwnd = screen.handle.hwnd
+        if not hwnd:
+            return
         x = int(x)
         y = int(y)
-        hwnd = screen.handle.hwnd
         long_position = win32api.MAKELONG(x, y)
-        if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, long_position)
-        else:
-            win32gui.SendMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, long_position)
+        try:
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, long_position)
+            else:
+                win32gui.SendMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, long_position)
+        except PyWinTypesError as e:
+            if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                log.debug(f"发送鼠标按下消息时窗口句柄已失效: {e}")
+                return
+            raise
 
     def mouse_up(self, x, y):
         """鼠标左键抬起"""
+        hwnd = screen.handle.hwnd
+        if not hwnd:
+            return
         x = int(x)
         y = int(y)
-        hwnd = screen.handle.hwnd
         long_position = win32api.MAKELONG(x, y)
-        if self.use_post_message:
-            win32api.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_position)
-        else:
-            win32gui.SendMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_position)
+        try:
+            if self.use_post_message:
+                win32api.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_position)
+            else:
+                win32gui.SendMessage(hwnd, win32con.WM_LBUTTONUP, 0, long_position)
+        except PyWinTypesError as e:
+            if getattr(e, "winerror", None) == 1400 or (e.args and e.args[0] == 1400):
+                log.debug(f"发送鼠标抬起消息时窗口句柄已失效: {e}")
+                return
+            raise
 
     def mouse_click(self, x, y, times=1, move_back=False) -> bool:
         x, y = int(x), int(y)
@@ -1241,13 +1376,19 @@ class WindowMoveInput(WinAbstractInput, metaclass=SingletonMeta):
         log.debug(msg, stacklevel=2)
         hold_duration = max(0.04, float(cfg.config.mouse_down_duration or 0.045))
         self._wait_until_background()
+        if screen.handle.hwnd == 0:
+            self.wait_pause()
+            return False
         ignore_fg = self._should_ignore_foreground()
         self._ensure_stealth()
+        if screen.handle.hwnd == 0:
+            self.wait_pause()
+            return False
         pressed = False
         try:
             self.set_active()
             for i in range(times):
-                if screen.handle.isActive and not ignore_fg:
+                if screen.handle.hwnd == 0 or (screen.handle.isActive and not ignore_fg):
                     break
                 self._set_window_pos(x, y)
                 self._send_mouse_move(x, y, 0)

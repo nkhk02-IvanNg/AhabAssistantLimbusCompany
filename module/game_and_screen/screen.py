@@ -10,6 +10,7 @@ from utils.os_flags import IS_WINDOWS
 from utils.singletonmeta import SingletonMeta
 
 if IS_WINDOWS:
+    import pywintypes
     import win32api
     import win32con
     import win32gui
@@ -21,6 +22,20 @@ if TYPE_CHECKING:
 _GUI_INMOVESIZE = 0x0002
 _WS_EX_NOACTIVATE = 0x08000000
 _WS_EX_APPWINDOW = 0x00040000
+_ERROR_INVALID_WINDOW_HANDLE = 1400
+
+
+def _is_invalid_hwnd_error(exc: BaseException) -> bool:
+    """判断异常是否为 Win32 ERROR_INVALID_WINDOW_HANDLE (1400)。"""
+    if not IS_WINDOWS:
+        return False
+    if isinstance(exc, pywintypes.error):
+        winerror = getattr(exc, "winerror", None)
+        if winerror == _ERROR_INVALID_WINDOW_HANDLE:
+            return True
+        if exc.args and exc.args[0] == _ERROR_INVALID_WINDOW_HANDLE:
+            return True
+    return False
 
 
 class _GUITHREADINFO(ctypes.Structure):
@@ -60,7 +75,13 @@ class Handle:
         self._is_offscreen_parked = False
         self._unattended_foreground_bypass = False
 
-    def init_handle(self, title: str = "LimbusCompany", class_name: str = "UnityWndClass") -> int:
+    def init_handle(
+        self,
+        title: str = "LimbusCompany",
+        class_name: str = "UnityWndClass",
+        *,
+        log_on_miss: bool = True,
+    ) -> int:
         """获取窗口句柄"""
         prev_hwnd = self._hwnd
         hwnd = win32gui.FindWindow(class_name, title)
@@ -76,7 +97,10 @@ class Handle:
             except Exception as e:
                 log.error(f"枚举窗口时发生错误: {e}", stacklevel=3)
             if self._hwnd == 0:
-                log.error("未能获取到游戏窗口", stacklevel=3)
+                if log_on_miss:
+                    log.error("未能获取到游戏窗口", stacklevel=3)
+                else:
+                    log.debug("未能获取到游戏窗口", stacklevel=3)
                 log.debug(f"枚举窗口列表: {self._enum_windows_list}")
                 self._enum_windows_list.clear()
         if self._hwnd != prev_hwnd:
@@ -139,16 +163,25 @@ class Handle:
     @property
     def isMinimized(self) -> bool:
         """判断窗口是否最小化"""
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return False
-        return bool(win32gui.IsIconic(self.hwnd))
+        try:
+            return bool(win32gui.IsIconic(hwnd))
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return False
+            raise
 
     @property
     def isActive(self) -> bool:
         """判断窗口是否为活动窗口"""
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return False
-        return self.hwnd == win32gui.GetForegroundWindow()
+        return hwnd == win32gui.GetForegroundWindow()
 
     def rect(self, client: bool = False) -> tuple[int, int, int, int]:
         """获取窗口位置和大小
@@ -158,13 +191,14 @@ class Handle:
         client: bool
             是否获取客户区大小，默认为`False`
         """
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return (0, 0, 0, 0)
         if client:
-            _, _, width, height = win32gui.GetClientRect(self.hwnd)
-            x, y = win32gui.ClientToScreen(self.hwnd, (0, 0))
+            _, _, width, height = win32gui.GetClientRect(hwnd)
+            x, y = win32gui.ClientToScreen(hwnd, (0, 0))
             return (x, y, x + width, y + height)
-        return win32gui.GetWindowRect(self.hwnd)
+        return win32gui.GetWindowRect(hwnd)
 
     def width(self, client: bool = False) -> int:
         """获取窗口宽度
@@ -224,24 +258,26 @@ class Handle:
 
     def setForeground(self) -> None:
         """将窗口设为前台窗口"""
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return
-        win32gui.SetForegroundWindow(self.hwnd)
+        win32gui.SetForegroundWindow(hwnd)
 
     def setMaximized(self, value: bool = True) -> None:
         """最大化窗口"""
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return
         if value:
-            win32gui.ShowWindow(self.hwnd, win32con.SW_MAXIMIZE)
+            win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
         else:
-            win32gui.ShowWindow(self.hwnd, win32con.SW_RESTORE)
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
 
     def switchFullScreenMode(self) -> bool:
         """切换全屏模式 (发送Alt+Enter)"""
-        if self.hwnd == 0:
-            return False
         hwnd = self.hwnd
+        if hwnd == 0:
+            return False
 
         if self.isMinimized:
             self.restore()
@@ -254,9 +290,17 @@ class Handle:
 
     def restore(self) -> None:
         """恢复窗口"""
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return
-        win32gui.ShowWindow(self.hwnd, win32con.SW_SHOWNOACTIVATE)
+        try:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOWNOACTIVATE)
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return
+            raise
 
     @overload
     def client_to_window(self, x: int, y: int, /) -> tuple[int, int]: ...
@@ -304,7 +348,8 @@ class Handle:
         no_redraw: bool = False,
     ) -> None:
         """将窗口移动到屏幕坐标 (x, y)"""
-        if self.hwnd == 0:
+        hwnd = self.hwnd
+        if hwnd == 0:
             return
         x = int(x)
         y = int(y)
@@ -315,15 +360,22 @@ class Handle:
             flags |= win32con.SWP_NOACTIVATE | win32con.SWP_NOSENDCHANGING
         if no_redraw:
             flags |= win32con.SWP_NOREDRAW
-        win32gui.SetWindowPos(
-            self.hwnd,
-            None,
-            x,
-            y,
-            0,
-            0,
-            flags,
-        )
+        try:
+            win32gui.SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                0,
+                0,
+                flags,
+            )
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return
+            raise
 
     def bring_window_into_view(self, work_area: bool = False) -> None:
         """将窗口移动到屏幕可见区域"""
@@ -359,24 +411,33 @@ class Handle:
         """设置窗口是否透明, 同时设置鼠标穿透"""
         hwnd = self.hwnd
         if hwnd == 0:
+            self._transparent = False
             return
         if not cfg.background_click:
             transparent = False
 
-        ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-        if not (ex_style & win32con.WS_EX_LAYERED) and transparent:
-            ex_style = ex_style | win32con.WS_EX_LAYERED
-            win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
+        try:
+            ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+            if not (ex_style & win32con.WS_EX_LAYERED) and transparent:
+                ex_style = ex_style | win32con.WS_EX_LAYERED
+                win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
 
-        if transparent:
-            ex_style |= win32con.WS_EX_LAYERED
-            ex_style |= win32con.WS_EX_TRANSPARENT
-            win32gui.SetLayeredWindowAttributes(hwnd, 0, 0, win32con.LWA_ALPHA)
-        else:
-            ex_style &= ~win32con.WS_EX_LAYERED
-            ex_style &= ~win32con.WS_EX_TRANSPARENT
-        win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
-        self._transparent = transparent
+            if transparent:
+                ex_style |= win32con.WS_EX_LAYERED
+                ex_style |= win32con.WS_EX_TRANSPARENT
+                win32gui.SetLayeredWindowAttributes(hwnd, 0, 0, win32con.LWA_ALPHA)
+            else:
+                ex_style &= ~win32con.WS_EX_LAYERED
+                ex_style &= ~win32con.WS_EX_TRANSPARENT
+            win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
+            self._transparent = transparent
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                log.debug(f"切换窗口透明模式时窗口句柄已失效 (hwnd={hwnd})，已重置状态")
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return
+            raise
 
     def _clamp_to_work_area(self, px: int, py: int) -> tuple[int, int]:
         work = self.monitor_info["Work"]
@@ -434,28 +495,36 @@ class Handle:
         hwnd = self.hwnd
         if hwnd == 0 or self.isMinimized:
             return
-        if self._is_offscreen_parked or self._is_rect_offscreen():
-            if self._park_saved_pos is not None:
-                px, py = self._clamp_to_work_area(*self._park_saved_pos)
-            else:
-                work = self.monitor_info["Work"]
-                px, py = self._clamp_to_work_area(
-                    work[0] + max(0, (work[2] - work[0] - self.width()) // 2),
-                    work[1] + max(0, (work[3] - work[1] - self.height()) // 2),
+        try:
+            if self._is_offscreen_parked or self._is_rect_offscreen():
+                if self._park_saved_pos is not None:
+                    px, py = self._clamp_to_work_area(*self._park_saved_pos)
+                else:
+                    work = self.monitor_info["Work"]
+                    px, py = self._clamp_to_work_area(
+                        work[0] + max(0, (work[2] - work[0] - self.width()) // 2),
+                        work[1] + max(0, (work[3] - work[1] - self.height()) // 2),
+                    )
+                win32gui.SetWindowPos(
+                    hwnd,
+                    None,
+                    px,
+                    py,
+                    0,
+                    0,
+                    win32con.SWP_NOSIZE
+                    | win32con.SWP_NOZORDER
+                    | win32con.SWP_NOACTIVATE
+                    | win32con.SWP_NOSENDCHANGING,
                 )
-            win32gui.SetWindowPos(
-                hwnd,
-                None,
-                px,
-                py,
-                0,
-                0,
-                win32con.SWP_NOSIZE
-                | win32con.SWP_NOZORDER
-                | win32con.SWP_NOACTIVATE
-                | win32con.SWP_NOSENDCHANGING,
-            )
-            self._is_offscreen_parked = False
+                self._is_offscreen_parked = False
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                log.debug(f"归位窗口时窗口句柄已失效 (hwnd={hwnd})，已重置状态")
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return
+            raise
 
     def set_stealth_background(self, enabled: bool = True) -> None:
         """切换隐身穿透后台模式（透明、鼠标穿透、置于底层、不抢焦点）。"""
@@ -463,95 +532,112 @@ class Handle:
         if hwnd == 0:
             self._reset_stealth_state()
             return
-        if enabled:
-            if not cfg.background_click:
-                return
-            if not self._stealth_background:
-                if self._stealth_saved_ex_style is None:
-                    self._stealth_saved_ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-                if not self._is_offscreen_parked and not self.isMinimized and not self._is_rect_offscreen():
-                    self._park_saved_pos = self.rect()[:2]
-            ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-            # 加上 WS_EX_NOACTIVATE 防止最小化 AALC 或其他窗口时被 Windows 自动推到前台；
-            # 同时保留 WS_EX_APPWINDOW 确保任务栏图标可见。
-            ex_style |= (
-                win32con.WS_EX_LAYERED
-                | win32con.WS_EX_TRANSPARENT
-                | _WS_EX_NOACTIVATE
-                | _WS_EX_APPWINDOW
-            )
-            win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
-            win32gui.SetLayeredWindowAttributes(hwnd, 0, 0, win32con.LWA_ALPHA)
-            win32gui.SetWindowPos(
-                hwnd,
-                win32con.HWND_BOTTOM,
-                0,
-                0,
-                0,
-                0,
-                win32con.SWP_NOMOVE
-                | win32con.SWP_NOSIZE
-                | win32con.SWP_NOACTIVATE
-                | win32con.SWP_NOSENDCHANGING
-                | win32con.SWP_NOREDRAW,
-            )
-            self._transparent = True
-            self._stealth_background = True
-        else:
-            if self._stealth_saved_ex_style is not None:
-                ex_style = self._stealth_saved_ex_style & ~(
-                    win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | _WS_EX_NOACTIVATE
-                )
-            else:
+        try:
+            if enabled:
+                if not cfg.background_click:
+                    return
+                if not self._stealth_background:
+                    if self._stealth_saved_ex_style is None:
+                        self._stealth_saved_ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                    if not self._is_offscreen_parked and not self.isMinimized and not self._is_rect_offscreen():
+                        self._park_saved_pos = self.rect()[:2]
                 ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
-                ex_style &= ~(win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | _WS_EX_NOACTIVATE)
-            win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
-            self.ensure_window_visible_on_screen()
-            win32gui.SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                win32con.SWP_NOMOVE
-                | win32con.SWP_NOSIZE
-                | win32con.SWP_NOZORDER
-                | win32con.SWP_NOACTIVATE
-                | win32con.SWP_FRAMECHANGED,
-            )
-            self._transparent = False
-            self._stealth_background = False
-            self._is_offscreen_parked = False
-            self._stealth_saved_ex_style = None
+                # 加上 WS_EX_NOACTIVATE 防止最小化 AALC 或其他窗口时被 Windows 自动推到前台；
+                # 同时保留 WS_EX_APPWINDOW 确保任务栏图标可见。
+                ex_style |= (
+                    win32con.WS_EX_LAYERED
+                    | win32con.WS_EX_TRANSPARENT
+                    | _WS_EX_NOACTIVATE
+                    | _WS_EX_APPWINDOW
+                )
+                win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
+                win32gui.SetLayeredWindowAttributes(hwnd, 0, 0, win32con.LWA_ALPHA)
+                win32gui.SetWindowPos(
+                    hwnd,
+                    win32con.HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    win32con.SWP_NOMOVE
+                    | win32con.SWP_NOSIZE
+                    | win32con.SWP_NOACTIVATE
+                    | win32con.SWP_NOSENDCHANGING
+                    | win32con.SWP_NOREDRAW,
+                )
+                self._transparent = True
+                self._stealth_background = True
+            else:
+                if self._stealth_saved_ex_style is not None:
+                    ex_style = self._stealth_saved_ex_style & ~(
+                        win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | _WS_EX_NOACTIVATE
+                    )
+                else:
+                    ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+                    ex_style &= ~(win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | _WS_EX_NOACTIVATE)
+                win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex_style)
+                self.ensure_window_visible_on_screen()
+                win32gui.SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    win32con.SWP_NOMOVE
+                    | win32con.SWP_NOSIZE
+                    | win32con.SWP_NOZORDER
+                    | win32con.SWP_NOACTIVATE
+                    | win32con.SWP_FRAMECHANGED,
+                )
+                self._transparent = False
+                self._stealth_background = False
+                self._is_offscreen_parked = False
+                self._stealth_saved_ex_style = None
+                self._unattended_foreground_bypass = False
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                log.warning(f"切换隐身后台模式时窗口句柄已失效 (hwnd={hwnd})，已重置状态")
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return
+            raise
 
     def park_offscreen(self) -> tuple[int, int] | None:
         """将后台窗口停泊到显示器外侧，彻底避免物理鼠标悬停触发游戏提示框。"""
         hwnd = self.hwnd
         if hwnd == 0:
             return None
-        if self._park_saved_pos is None and not self._is_offscreen_parked and not self.isMinimized:
-            self._park_saved_pos = self.rect()[:2]
-        # 使用虚拟桌面总边界，避免多显示器环境下停泊到副屏可见区域
-        vx = win32api.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN)
-        vy = win32api.GetSystemMetrics(win32con.SM_YVIRTUALSCREEN)
-        vw = win32api.GetSystemMetrics(win32con.SM_CXVIRTUALSCREEN)
-        park_x = int(vx + vw + 200)
-        park_y = int(vy)
-        win32gui.SetWindowPos(
-            hwnd,
-            win32con.HWND_BOTTOM,
-            park_x,
-            park_y,
-            0,
-            0,
-            win32con.SWP_NOSIZE
-            | win32con.SWP_NOACTIVATE
-            | win32con.SWP_NOSENDCHANGING
-            | win32con.SWP_NOREDRAW,
-        )
-        self._is_offscreen_parked = True
-        return (park_x, park_y)
+        try:
+            if self._park_saved_pos is None and not self._is_offscreen_parked and not self.isMinimized:
+                self._park_saved_pos = self.rect()[:2]
+            # 使用虚拟桌面总边界，避免多显示器环境下停泊到副屏可见区域
+            vx = win32api.GetSystemMetrics(win32con.SM_XVIRTUALSCREEN)
+            vy = win32api.GetSystemMetrics(win32con.SM_YVIRTUALSCREEN)
+            vw = win32api.GetSystemMetrics(win32con.SM_CXVIRTUALSCREEN)
+            park_x = int(vx + vw + 200)
+            park_y = int(vy)
+            win32gui.SetWindowPos(
+                hwnd,
+                win32con.HWND_BOTTOM,
+                park_x,
+                park_y,
+                0,
+                0,
+                win32con.SWP_NOSIZE
+                | win32con.SWP_NOACTIVATE
+                | win32con.SWP_NOSENDCHANGING
+                | win32con.SWP_NOREDRAW,
+            )
+            self._is_offscreen_parked = True
+            return (park_x, park_y)
+        except Exception as e:
+            if _is_invalid_hwnd_error(e):
+                log.debug(f"停泊后台窗口时窗口句柄已失效 (hwnd={hwnd})，已重置状态")
+                self._hwnd = 0
+                self._reset_stealth_state()
+                return None
+            raise
 
     def _find_focus_targets(self, exclude_hwnd: int) -> list[int]:
         """收集可安全接管前台焦点的候选窗口：优先本进程可见主窗口，其次任务栏/桌面。"""
@@ -659,16 +745,27 @@ class Handle:
                 if not self.isActive:
                     break
         if self.isActive:
-            win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+            try:
+                win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+            except Exception as e:
+                if _is_invalid_hwnd_error(e):
+                    self._hwnd = 0
+                    self._reset_stealth_state()
+                    return False
+                raise
             for _ in range(20):
                 if not self.isActive:
                     break
                 sleep(0.05)
+            if self.hwnd == 0:
+                return False
             if not self.isActive:
                 self.restore()
                 sleep(0.05)
                 self.set_stealth_background(True)
                 self.park_offscreen()
+        if self.hwnd == 0:
+            return False
         if self.isActive and not quiet:
             try:
                 fg_after = win32gui.GetForegroundWindow()
@@ -694,15 +791,15 @@ class Screen(metaclass=SingletonMeta):
 
     def init_handle(self) -> bool:
         try:
-            self.handle.init_handle(self.title)
-            if self.handle.hwnd != 0:
+            self.handle.init_handle(self.title, log_on_miss=False)
+            if self.handle._hwnd != 0:
                 return True
             log.info(f"未能获取到游戏窗口: {self.title},尝试启动游戏")
             if not self.game.check_game_alive():
                 self.game.start_game()
             for _ in range(30):
-                self.handle.init_handle(self.title)
-                if self.handle.hwnd != 0:
+                self.handle.init_handle(self.title, log_on_miss=False)
+                if self.handle._hwnd != 0:
                     return True
                 sleep(1)
 
@@ -731,8 +828,11 @@ class Screen(metaclass=SingletonMeta):
                 self.adjust_win_position(self.set_win_position)
 
         _set_win()
-        while True:
+        for _ in range(20):
             try:
+                if self.handle.hwnd == 0:
+                    log.warning("设置窗口期间游戏窗口已关闭，中止窗口尺寸重试")
+                    break
                 width = self.handle.width(True)
                 height = self.handle.height(True)
                 if width != int(cfg.set_win_size * 16 / 9) or height != cfg.set_win_size:
@@ -742,6 +842,11 @@ class Screen(metaclass=SingletonMeta):
                     break
             except Exception as e:
                 log.error(f"设置窗口出错: {e}")
+                if _is_invalid_hwnd_error(e):
+                    self.handle._hwnd = 0
+                    self.handle._reset_stealth_state()
+                    break
+                sleep(1)
 
     def reduce_miscontact(self, pos_style: str) -> None:
         """通过调整窗口置顶减少误触"""
@@ -904,6 +1009,11 @@ class Screen(metaclass=SingletonMeta):
         """
         try:
             hwnd = self.handle.hwnd
+            if hwnd == 0:
+                self.handle._reset_stealth_state()
+                log.debug("未检测到有效游戏窗口，跳过窗口重置")
+                return False
+            self.handle.set_unattended_foreground_bypass(False)
             log.debug(f"开始重置游戏窗口，activate={activate}")
             # 获取窗口的当前样式
             style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)

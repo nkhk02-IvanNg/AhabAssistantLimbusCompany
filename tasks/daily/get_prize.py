@@ -6,6 +6,7 @@ from module.automation import auto
 from module.decorator.decorator import begin_and_finish_time_log
 from module.logger import log
 from tasks.base.retry import check_times, retry
+from utils.image_utils import ImageUtils
 from utils.path_manager import path_manager
 
 # 徽章区域以 2560×1440 为基准，随截图尺寸缩放。
@@ -50,6 +51,20 @@ def _scroll_pass_missions():
     sleep(0.5)
 
 
+def _find_optional_template(target: str):
+    """仅当可选备用模板在当前语言路径下存在时才匹配，避免英文模式误报未找到中文专用备用图。"""
+    if not ImageUtils.existing_image_paths(target):
+        return None
+    return auto.find_element(target)
+
+
+def _click_optional_template(target: str) -> bool:
+    """仅当可选备用模板在当前语言路径下存在时才尝试点击。"""
+    if not ImageUtils.existing_image_paths(target):
+        return False
+    return bool(auto.click_element(target))
+
+
 @begin_and_finish_time_log(task_name="收取任务及通行证奖励", calculate_time=False)
 def get_pass_prize(*, claim_missions=True, claim_rewards=True):
     if not (claim_missions or claim_rewards):
@@ -64,7 +79,7 @@ def get_pass_prize(*, claim_missions=True, claim_rewards=True):
             return False
         if auto.take_screenshot() is None:
             continue
-        if auto.find_element("pass/daily_assets.png") or auto.find_element("pass/daily2_assets.png"):
+        if auto.find_element("pass/daily_assets.png") or _find_optional_template("pass/daily2_assets.png"):
             break
         if auto.click_element("pass/pass_missions_assets.png"):
             continue
@@ -99,9 +114,12 @@ def get_pass_prize(*, claim_missions=True, claim_rewards=True):
             if not tab_dots:
                 break
             if name == "Seasonal":
-                if not (auto.click_element("pass/weekly_assets.png") or auto.click_element("pass/weekly2_assets.png")):
+                if not (
+                    auto.click_element("pass/weekly_assets.png")
+                    or _click_optional_template("pass/weekly2_assets.png")
+                ):
                     continue
-            if not (auto.click_element(target) or auto.click_element(alternate)):
+            if not (auto.click_element(target) or _click_optional_template(alternate)):
                 continue
             if not _claim_pass_missions(start_time):
                 return False

@@ -469,7 +469,9 @@ class MainWindow(FramelessWindow):
         try:
             from module.automation import auto
 
-            if hasattr(auto.input_handler, "set_unattended_mode"):
+            if hasattr(auto, "set_unattended_mode"):
+                auto.set_unattended_mode(bool(active))
+            elif hasattr(auto.input_handler, "set_unattended_mode"):
                 auto.input_handler.set_unattended_mode(bool(active))
         except Exception:
             pass

@@ -413,8 +413,12 @@ def script_task(hooks: TaskHooks | None = None) -> None | int:
     for task in task_list:
         task()
 
-    if cfg.set_reduce_miscontact and not cfg.simulator:
-        # 任务已结束，这里只恢复游戏窗口样式，避免把前台重新切回游戏。
+    if not cfg.simulator and (
+        cfg.set_reduce_miscontact
+        or screen.handle.isStealthBackground
+        or screen.handle.isOffscreenParked
+    ):
+        # 任务已结束，这里只恢复游戏窗口样式与可见位置，避免把前台重新切回游戏。
         screen.reset_win(activate=False)
 
     log.info("脚本任务已经完成")

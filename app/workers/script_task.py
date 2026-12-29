@@ -95,6 +95,14 @@ class my_script_task(QThread):
             log.exception("脚本线程执行失败")
         finally:
             retry_monitor.stop()
+            if not cfg.simulator:
+                try:
+                    from module.game_and_screen import screen
+
+                    if screen.handle.isStealthBackground or screen.handle.isOffscreenParked:
+                        screen.reset_win(activate=False)
+                except Exception as reset_exc:
+                    log.debug(f"脚本结束兜底恢复游戏窗口失败: {reset_exc}")
             self.mutex.unlock()
 
     def terminate(self):
