@@ -4,14 +4,16 @@ from ctypes import wintypes
 from time import sleep
 from typing import TYPE_CHECKING, Callable, overload
 
-import win32api
-import win32con
-import win32gui
-import win32process
-
 from module.config import cfg
 from module.logger import log
+from utils.os_flags import IS_WINDOWS
 from utils.singletonmeta import SingletonMeta
+
+if IS_WINDOWS:
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
 
 if TYPE_CHECKING:
     from .game import Game

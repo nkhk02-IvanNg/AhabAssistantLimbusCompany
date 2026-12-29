@@ -617,9 +617,9 @@ def test_init_game_detects_cold_start_and_enters_home(monkeypatch) -> None:
 
 
 def test_schedule_helper_enables_wake_to_run(monkeypatch) -> None:
-    from utils.schedule_helper import ScheduleHelper_Win32
+    from module.system.scheduler import WindowsTaskScheduler
 
-    helper = ScheduleHelper_Win32.__new__(ScheduleHelper_Win32)
+    helper = WindowsTaskScheduler.__new__(WindowsTaskScheduler)
     fake_settings = SimpleNamespace(
         Enabled=False,
         Hidden=True,
@@ -650,7 +650,7 @@ def test_schedule_helper_enables_wake_to_run(monkeypatch) -> None:
 def test_schedule_helper_start_boundary_rolls_past_time_to_tomorrow(monkeypatch) -> None:
     import datetime as real_datetime
 
-    import utils.schedule_helper as sh_mod
+    import module.system.scheduler as sh_mod
 
     class FakeDateTime(real_datetime.datetime):
         @classmethod
@@ -663,7 +663,7 @@ def test_schedule_helper_start_boundary_rolls_past_time_to_tomorrow(monkeypatch)
         SimpleNamespace(datetime=FakeDateTime, timedelta=real_datetime.timedelta),
     )
 
-    helper = sh_mod.ScheduleHelper_Win32.__new__(sh_mod.ScheduleHelper_Win32)
+    helper = sh_mod.WindowsTaskScheduler.__new__(sh_mod.WindowsTaskScheduler)
     fake_settings = SimpleNamespace(
         Enabled=False,
         Hidden=True,
@@ -696,9 +696,9 @@ def test_schedule_helper_unregister_ignores_missing_and_reraises_other_errors() 
     import pytest
     from pywintypes import com_error
 
-    from utils.schedule_helper import ScheduleHelper_Win32
+    from module.system.scheduler import WindowsTaskScheduler
 
-    helper = ScheduleHelper_Win32.__new__(ScheduleHelper_Win32)
+    helper = WindowsTaskScheduler.__new__(WindowsTaskScheduler)
     helper.root = SimpleNamespace(
         DeleteTask=MagicMock(
             side_effect=com_error(-2147352567, "err", (0, None, None, None, 0, -2147024894), None)
@@ -739,7 +739,7 @@ def test_daily_setting_card_time_change_connects_once_and_guards_unchecked(monke
         register_daily_task=MagicMock(),
         unregister_task=MagicMock(),
     )
-    monkeypatch.setattr("utils.schedule_helper.ScheduleHelper", lambda: fake_helper)
+    monkeypatch.setattr(bc_mod, "ScheduleHelper", lambda: fake_helper)
 
     card = bc_mod.DailySettingCard(FIF.HISTORY, "定时执行 1", "desc", "autodaily")
     card.autodaily_timepicker.timeChanged.emit(QTime(5, 30))
