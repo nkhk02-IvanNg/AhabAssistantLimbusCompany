@@ -23,13 +23,29 @@ from module.system.shell import run_command
 __all__ = [
     "apply_power_keep_awake",
     "autodaily_exit_to_after_completion_config",
+    "execute_abort_cleanup",
     "execute_after_completion",
     "get_after_completion_config",
+    "is_unattended_run_active",
     "set_after_completion_config",
+    "set_unattended_run_active",
     "suspend_completion_actions",
 ]
 
 _completion_actions_suspended = threading.Event()
+_unattended_run_active = threading.Event()
+
+
+def set_unattended_run_active(active: bool) -> None:
+    """标记当前是否处于无人值守（命令行/定时任务）运行态。"""
+    if active:
+        _unattended_run_active.set()
+    else:
+        _unattended_run_active.clear()
+
+
+def is_unattended_run_active() -> bool:
+    return _unattended_run_active.is_set()
 
 
 def suspend_completion_actions(suspended: bool) -> None:
@@ -87,6 +103,24 @@ def autodaily_exit_to_after_completion_config(exit_setting: list[bool] | tuple[b
     return actions, power_action
 
 
+def _kill_game_processes_psutil(process_name: str) -> bool:
+    if not process_name:
+        return False
+    import psutil
+
+    target = process_name.lower()
+    killed = False
+    for proc in psutil.process_iter(["name", "pid"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if name == target:
+                proc.kill()
+                killed = True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return killed
+
+
 def _action_exit_game() -> None:
     from module.game_and_screen import game_process, screen
 
@@ -125,15 +159,18 @@ def _action_exit_game() -> None:
                 win32process = None
             if win32process is not None:
                 _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                ret = run_command(["taskkill", "/F", "/PID", str(pid)])
-                if ret == 0:
-                    log.info("已执行：退出游戏")
-                    return
+                if pid and pid > 0:
+                    ret = run_command(["taskkill", "/F", "/PID", str(pid)])
+                    if ret == 0:
+                        log.info("已执行：退出游戏")
+                        return
         # 兜底：按进程名结束
         game_process_name = cfg.get_value("game_process_name", "")
-        ret = run_command(["taskkill", "/F", "/IM", game_process_name])
+        ret = run_command(["taskkill", "/F", "/IM", game_process_name]) if game_process_name else 1
         if ret == 0:
             log.info("已执行：退出游戏（进程名兜底）")
+        elif _kill_game_processes_psutil(game_process_name):
+            log.info("已执行：退出游戏（psutil 兜底）")
         else:
             log.warning("退出游戏失败：未找到可关闭进程或权限不足")
     except Exception:
@@ -202,3 +239,22 @@ def execute_after_completion(actions: Iterable[str], power_action: str) -> bool:
         log.exception("执行电源动作失败")
 
     return should_exit_aalc
+
+
+def execute_abort_cleanup() -> bool:
+    """无人值守定时任务因卡死或异常中止时的安全收尾。
+
+    仅执行退出游戏/模拟器/AALC 等进程清理动作，跳过关机/休眠/锁屏等电源动作，
+    避免游戏与 AALC 在无人值守异常后长期滞留，同时不触发意外电源操作。
+    """
+    if os.name != "nt" or not is_unattended_run_active():
+        return False
+    if _completion_actions_suspended.is_set():
+        log.info("仍有排队中的自动任务，跳过本次异常中止收尾动作")
+        return False
+
+    actions, _ = get_after_completion_config()
+    if not actions:
+        return False
+    log.warning(f"无人值守任务异常中止，执行安全收尾动作（跳过电源动作）: {actions}")
+    return execute_after_completion(actions, POWER_ACTION_NONE)

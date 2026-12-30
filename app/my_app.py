@@ -58,7 +58,11 @@ from module.after_completion_types import (
 )
 from module.config import cfg
 from module.logger import log
-from module.system_actions import autodaily_exit_to_after_completion_config, suspend_completion_actions
+from module.system_actions import (
+    autodaily_exit_to_after_completion_config,
+    set_unattended_run_active,
+    suspend_completion_actions,
+)
 
 # WinRT toast / Win32 焦点切换存在异步回跳，这里保留一次延迟补偿。
 _FOREGROUND_RETRY_DELAY_MS = 600
@@ -466,6 +470,7 @@ class MainWindow(FramelessWindow):
 
     def _set_unattended_mode(self, active: bool) -> None:
         self._unattended_task_active = bool(active)
+        set_unattended_run_active(bool(active))
         try:
             from module.automation import auto
 
@@ -623,6 +628,9 @@ class MainWindow(FramelessWindow):
         ).exec()
 
     def show_warning(self, warning: str):
+        if getattr(self, "_unattended_task_active", False):
+            log.warning(f"定时/无人值守运行中触发警告，已跳过阻塞弹窗: {warning}")
+            return
         MessageBoxWarning(self.tr("警告！"), warning, self).exec()
 
     def show_hdr_warning(self, acknowledged_event):

@@ -21,7 +21,11 @@ from module.my_error.my_error import (
     withOutGameWinError,
     withOutPicError,
 )
-from module.system_actions import apply_power_keep_awake
+from module.system_actions import (
+    apply_power_keep_awake,
+    execute_abort_cleanup,
+    is_unattended_run_active,
+)
 from tasks.base.retry_monitor import retry_monitor
 from tasks.base.script_task_scheme import script_task
 from tasks.base.task_hooks import TaskHooks
@@ -50,6 +54,10 @@ def _on_task_completed(run_time: str) -> None:
 
 
 def _on_enkephalin_stall(message: str) -> None:
+    if is_unattended_run_active():
+        log.warning(f"无人值守模式下体力换饼超时中止，交由任务异常处理执行安全收尾: {message}")
+        mediator.warning.emit(message)
+        return
     mediator.link_start.emit()
     mediator.warning.emit(message)
 
@@ -73,6 +81,7 @@ class my_script_task(QThread):
 
     def run(self):
         self.mutex.lock()
+        aborted_exception: Exception | None = None
 
         try:
             self._run()
@@ -90,8 +99,12 @@ class my_script_task(QThread):
             withOutAdminError,
         ) as e:
             self.exception = e
+            aborted_exception = e
+            if not isinstance(e, userStopError):
+                log.error(f"脚本任务异常中止 ({type(e).__name__}): {e}")
         except Exception as e:
             self.exception = e
+            aborted_exception = e
             log.exception("脚本线程执行失败")
         finally:
             retry_monitor.stop()
@@ -103,6 +116,16 @@ class my_script_task(QThread):
                         screen.reset_win(activate=False)
                 except Exception as reset_exc:
                     log.debug(f"脚本结束兜底恢复游戏窗口失败: {reset_exc}")
+            if (
+                aborted_exception is not None
+                and not isinstance(aborted_exception, userStopError)
+                and is_unattended_run_active()
+            ):
+                try:
+                    if execute_abort_cleanup():
+                        mediator.kill_signal.emit()
+                except Exception:
+                    log.exception("无人值守异常中止后的收尾操作失败")
             self.mutex.unlock()
 
     def terminate(self):

@@ -6,6 +6,8 @@ from module.automation import auto
 from module.config import cfg
 from module.decorator.decorator import begin_and_finish_time_log
 from module.logger import log
+from module.my_error.my_error import notWaitError
+from module.system_actions import is_unattended_run_active
 
 from .retry import retry
 from .task_hooks import get_task_hooks
@@ -130,6 +132,8 @@ def make_enkephalin_module(
                 stall_callback = on_stall or get_task_hooks().on_enkephalin_stall
                 if stall_callback is not None:
                     stall_callback(message)
+                if is_unattended_run_active():
+                    raise notWaitError(message)
         # 自动截图
         if auto.take_screenshot() is None:
             continue

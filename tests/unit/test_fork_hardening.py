@@ -634,3 +634,139 @@ def test_sync_upstream_workflow_has_timeouts_and_resilient_release_upload() -> N
     assert "--draft=false" in run_script
     assert "--latest" in run_script
     assert "--repo \"$GH_REPO\"" in run_script
+
+
+def test_unattended_stall_and_abort_cleanup_exits_game_and_aalc_without_power_or_modal(monkeypatch) -> None:
+    import time as time_mod
+
+    import app.my_app as my_app_mod
+    import app.workers.script_task as worker_mod
+    import module.system_actions as sa_mod
+    import tasks.base.make_enkephalin_module as mem_mod
+    from module.my_error.my_error import notWaitError, userStopError
+
+    # 1. MainWindow.show_warning must skip blocking MessageBoxWarning in unattended mode.
+    fake_win = SimpleNamespace(_unattended_task_active=True, tr=lambda s: s)
+    modal_mock = MagicMock()
+    monkeypatch.setattr(my_app_mod, "MessageBoxWarning", modal_mock)
+    my_app_mod.MainWindow.show_warning(fake_win, "脚本卡死在体力换饼")
+    modal_mock.assert_not_called()
+
+    fake_win._unattended_task_active = False
+    my_app_mod.MainWindow.show_warning(fake_win, "交互模式警告")
+    modal_mock.assert_called_once()
+
+    # 2. _on_enkephalin_stall skips QThread.terminate (link_start) in unattended mode, keeps it interactively.
+    link_start_mock = MagicMock()
+    warning_mock = MagicMock()
+    monkeypatch.setattr(worker_mod.mediator, "link_start", SimpleNamespace(emit=link_start_mock))
+    monkeypatch.setattr(worker_mod.mediator, "warning", SimpleNamespace(emit=warning_mock))
+
+    sa_mod.set_unattended_run_active(True)
+    try:
+        worker_mod._on_enkephalin_stall("stall msg")
+        link_start_mock.assert_not_called()
+        warning_mock.assert_called_once_with("stall msg")
+
+        # 3. make_enkephalin_module raises notWaitError cleanly after >60s stall in unattended mode.
+        clock = {"now": 100.0}
+
+        def advance_time():
+            val = clock["now"]
+            clock["now"] += 65.0
+            return val
+
+        monkeypatch.setattr(time_mod, "time", advance_time)
+        monkeypatch.setattr(
+            mem_mod,
+            "auto",
+            SimpleNamespace(
+                get_restore_time=lambda: None,
+                take_screenshot=lambda: None,
+                mouse_to_blank=MagicMock(),
+            ),
+        )
+        stall_cb = MagicMock()
+        with pytest.raises(notWaitError, match="体力换饼"):
+            mem_mod.make_enkephalin_module(cancel=True, skip=False, on_stall=stall_cb)
+        stall_cb.assert_called_once()
+
+        # 4. execute_abort_cleanup executes exit_game + exit_aalc but ALWAYS skips power actions.
+        sa_mod.suspend_completion_actions(False)
+        monkeypatch.setattr(
+            sa_mod,
+            "get_after_completion_config",
+            lambda: (["exit_game", "exit_aalc"], "shutdown"),
+        )
+        exit_game_mock = MagicMock()
+        power_mock = MagicMock()
+        monkeypatch.setattr(sa_mod, "_action_exit_game", exit_game_mock)
+        monkeypatch.setattr(sa_mod, "run_power_action", power_mock)
+
+        assert sa_mod.execute_abort_cleanup() is True
+        exit_game_mock.assert_called_once()
+        power_mock.assert_called_once_with("none")
+
+        # Suspended queue must suppress abort cleanup so queued scheduled tasks still run.
+        exit_game_mock.reset_mock()
+        sa_mod.suspend_completion_actions(True)
+        assert sa_mod.execute_abort_cleanup() is False
+        exit_game_mock.assert_not_called()
+        sa_mod.suspend_completion_actions(False)
+
+        # 5. my_script_task.run() runs execute_abort_cleanup and emits kill_signal on unattended exception,
+        #    but does NOT run it on userStopError.
+        kill_mock = MagicMock()
+        cleanup_mock = MagicMock(return_value=True)
+        monkeypatch.setattr(worker_mod.mediator, "kill_signal", SimpleNamespace(emit=kill_mock))
+        monkeypatch.setattr(worker_mod, "execute_abort_cleanup", cleanup_mock)
+        monkeypatch.setattr(worker_mod.retry_monitor, "stop", MagicMock())
+        monkeypatch.setattr(worker_mod.cfg, "simulator", True)
+
+        task = worker_mod.my_script_task()
+        monkeypatch.setattr(task, "_run", MagicMock(side_effect=notWaitError("stalled")))
+        task.run()
+        cleanup_mock.assert_called_once()
+        kill_mock.assert_called_once()
+
+        cleanup_mock.reset_mock()
+        kill_mock.reset_mock()
+        monkeypatch.setattr(task, "_run", MagicMock(side_effect=userStopError("user stopped")))
+        task.run()
+        cleanup_mock.assert_not_called()
+        kill_mock.assert_not_called()
+    finally:
+        sa_mod.set_unattended_run_active(False)
+        sa_mod.suspend_completion_actions(False)
+
+    # Interactive mode still emits link_start + warning.
+    link_start_mock.reset_mock()
+    warning_mock.reset_mock()
+    worker_mod._on_enkephalin_stall("interactive stall")
+    link_start_mock.assert_called_once()
+    warning_mock.assert_called_once_with("interactive stall")
+
+
+def test_action_exit_game_guards_zero_pid_and_falls_back_to_psutil(monkeypatch) -> None:
+    import module.game_and_screen as gas_mod
+    import module.system_actions as sa_mod
+
+    monkeypatch.setattr(sa_mod.cfg, "get_value", lambda k, d=None: {
+        "simulator": False,
+        "game_process_name": "LimbusCompany.exe",
+    }.get(k, d))
+    monkeypatch.setattr(gas_mod.game_process, "check_game_alive", lambda: True)
+    monkeypatch.setattr(gas_mod.screen, "handle", SimpleNamespace(hwnd=12345))
+
+    import win32process
+
+    monkeypatch.setattr(win32process, "GetWindowThreadProcessId", lambda _h: (0, 0))
+    commands: list[list[str]] = []
+    monkeypatch.setattr(sa_mod, "run_command", lambda cmd: (commands.append(cmd) or 1))
+    psutil_fallback = MagicMock(return_value=True)
+    monkeypatch.setattr(sa_mod, "_kill_game_processes_psutil", psutil_fallback)
+
+    sa_mod._action_exit_game()
+    # Must NOT invoke taskkill /F /PID 0; falls back to /IM and then psutil.
+    assert commands == [["taskkill", "/F", "/IM", "LimbusCompany.exe"]]
+    psutil_fallback.assert_called_once_with("LimbusCompany.exe")
