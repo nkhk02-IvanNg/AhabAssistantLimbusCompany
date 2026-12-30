@@ -72,6 +72,17 @@ def get_current_enkephalin():
     return None
 
 
+def _dismiss_blocking_event_popup(*, model: str = "normal") -> bool:
+    """关闭遮挡主界面但可能露出底部体力框的活动签到/周年弹窗。"""
+    if auto.click_element("home/close_event_popup_assets.png", threshold=0.8, model=model):
+        sleep(0.5)
+        return True
+    if auto.click_element("home/close_anniversary_event_assets.png", model=model):
+        sleep(0.5)
+        return True
+    return False
+
+
 @begin_and_finish_time_log(task_name="体力换饼", calculate_time=False)
 def make_enkephalin_module(
     cancel=True,
@@ -97,6 +108,9 @@ def make_enkephalin_module(
     popup_marker_threshold = 0.7
     open_panel_click_cooldown = 0.5
     last_open_panel_click_time = 0.0
+    failed_open_clicks = 0
+    esc_attempts = 0
+    max_esc_attempts = 3
 
     while True:
         now_time = time.time()
@@ -136,6 +150,12 @@ def make_enkephalin_module(
             from tasks.base.back_init_menu import back_init_menu
 
             back_init_menu()
+            failed_open_clicks = 0
+            start_time = time.time()
+            continue
+        if _dismiss_blocking_event_popup(model="normal"):
+            failed_open_clicks = 0
+            esc_attempts = 0
             start_time = time.time()
             continue
         panel_visible = bool(
@@ -144,14 +164,30 @@ def make_enkephalin_module(
             or auto.find_element("enkephalin/all_in_assets.png", threshold=all_in_threshold)
         )
         if not panel_visible:
+            if failed_open_clicks >= 3:
+                if _dismiss_blocking_event_popup(model="aggressive"):
+                    failed_open_clicks = 0
+                    esc_attempts = 0
+                    start_time = time.time()
+                    continue
+                if esc_attempts < max_esc_attempts:
+                    log.warning("连续点击体力框未打开换体界面，可能被活动或系统弹窗遮挡，尝试按 Esc 关闭弹窗")
+                    auto.key_press("esc")
+                    esc_attempts += 1
+                    failed_open_clicks = 0
+                    sleep(0.6)
+                    continue
             if now_time - last_open_panel_click_time >= open_panel_click_cooldown and auto.click_element(
                 "home/enkephalin_box_assets.png",
                 threshold=0.75,
                 offset=False,
             ):
                 last_open_panel_click_time = now_time
+                failed_open_clicks += 1
                 sleep(0.5)
             continue
+        failed_open_clicks = 0
+        esc_attempts = 0
         if auto.click_element(
             "enkephalin/all_in_assets.png",
             threshold=all_in_threshold,

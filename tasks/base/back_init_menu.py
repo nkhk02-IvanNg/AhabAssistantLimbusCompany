@@ -44,6 +44,13 @@ def back_init_menu(*, allow_restart: bool = True):
         if retry() is False:
             return False
 
+        # 活动签到/周年弹窗可能遮挡主界面但仍露出底部栏与右上图标，必须先于完成判定关闭
+        if auto.click_element("home/close_event_popup_assets.png", threshold=0.8, model="normal") or auto.click_element(
+            "home/close_anniversary_event_assets.png"
+        ):
+            sleep(0.5)
+            continue
+
         if auto.click_element("home/window_assets.png") and auto.find_element("home/mail_assets.png", model="normal"):
             return True
 
@@ -108,10 +115,6 @@ def back_init_menu(*, allow_restart: bool = True):
             sleep(1)
             auto.click_element("battle/give_up_assets.png", take_screenshot=True)
             auto.click_element("battle/normal_give_up_assets.png")
-            continue
-
-        # 周年活动弹出的窗口
-        if auto.click_element("home/close_anniversary_event_assets.png"):
             continue
 
         # 在刚进入游戏界面时

@@ -1098,3 +1098,103 @@ def test_background_screenshot_keeps_stealth_during_unattended_fg_bypass() -> No
 
     fake_handle.set_stealth_background.assert_not_called()
     fake_handle.set_window_transparent.assert_not_called()
+
+
+def test_back_init_menu_dismisses_event_popup_before_home_check(monkeypatch) -> None:
+    bim = importlib.import_module("tasks.base.back_init_menu")
+    state = {"popup": True, "clicks": []}
+
+    def fake_click(name, **_kw):
+        state["clicks"].append(name)
+        if name == "home/close_event_popup_assets.png" and state["popup"]:
+            state["popup"] = False
+            return True
+        if name == "home/window_assets.png":
+            return True
+        return False
+
+    monkeypatch.setattr(bim, "sleep", lambda _s: None)
+    monkeypatch.setattr(bim, "ensure_simulator_game_started", lambda: False)
+    monkeypatch.setattr(bim, "retry", lambda: True)
+    monkeypatch.setattr(bim.auto, "click_element", fake_click)
+    monkeypatch.setattr(bim.auto, "find_element", lambda name, **_kw: name == "home/mail_assets.png")
+
+    assert bim.back_init_menu() is True
+    assert state["popup"] is False
+    assert state["clicks"][0] == "home/close_event_popup_assets.png"
+    assert "home/window_assets.png" in state["clicks"][1:]
+
+
+def test_make_enkephalin_module_dismisses_event_popup_and_falls_back_to_esc(monkeypatch) -> None:
+    mem = importlib.import_module("tasks.base.make_enkephalin_module")
+
+    # Case 1: Known event popup X closes immediately and resets flow so panel opens.
+    state = {"popup": True, "panel": False, "clicks": []}
+
+    def fake_click_1(name, **_kw):
+        state["clicks"].append(name)
+        if name == "home/close_event_popup_assets.png" and state["popup"]:
+            state["popup"] = False
+            return True
+        if name == "home/enkephalin_box_assets.png" and not state["popup"]:
+            state["panel"] = True
+            return True
+        if name == "enkephalin/all_in_assets.png" and state["panel"]:
+            return True
+        return False
+
+    fake_auto_1 = SimpleNamespace(
+        get_restore_time=lambda: None,
+        take_screenshot=lambda: np.zeros((10, 10), dtype=np.uint8),
+        mouse_to_blank=MagicMock(),
+        find_element=lambda name, **_kw: name == "enkephalin/all_in_assets.png" and state["panel"],
+        click_element=fake_click_1,
+        key_press=MagicMock(),
+    )
+    monkeypatch.setattr(mem, "auto", fake_auto_1)
+    monkeypatch.setattr(mem, "sleep", lambda _s: None)
+    monkeypatch.setattr(mem, "retry", lambda: True)
+
+    assert mem.make_enkephalin_module(cancel=False, skip=False) is True
+    assert state["popup"] is False
+    assert state["clicks"][0] == "home/close_event_popup_assets.png"
+    fake_auto_1.key_press.assert_not_called()
+
+    # Case 2: Unknown modal blocks 3 consecutive box clicks -> aggressive close miss -> Esc dismisses popup.
+    state2 = {"blocked": True, "panel": False, "esc": 0, "models": []}
+
+    def fake_click_2(name, **kw):
+        if name == "home/close_event_popup_assets.png":
+            state2["models"].append(kw.get("model"))
+            return False
+        if name == "home/enkephalin_box_assets.png":
+            if not state2["blocked"]:
+                state2["panel"] = True
+            return True
+        if name == "enkephalin/all_in_assets.png" and state2["panel"]:
+            return True
+        return False
+
+    def fake_key_press(key):
+        if key == "esc":
+            state2["esc"] += 1
+            state2["blocked"] = False
+
+    fake_auto_2 = SimpleNamespace(
+        get_restore_time=lambda: None,
+        take_screenshot=lambda: np.zeros((10, 10), dtype=np.uint8),
+        mouse_to_blank=MagicMock(),
+        find_element=lambda name, **_kw: name == "enkephalin/all_in_assets.png" and state2["panel"],
+        click_element=fake_click_2,
+        key_press=fake_key_press,
+    )
+    clock = {"now": 100.0}
+    import time as time_mod
+
+    monkeypatch.setattr(time_mod, "time", lambda: clock["now"])
+    monkeypatch.setattr(mem, "sleep", lambda s: clock.__setitem__("now", clock["now"] + max(float(s), 0.6)))
+    monkeypatch.setattr(mem, "auto", fake_auto_2)
+
+    assert mem.make_enkephalin_module(cancel=False, skip=False) is True
+    assert state2["esc"] == 1
+    assert "aggressive" in state2["models"]

@@ -734,8 +734,10 @@ class Mirror:
             if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
                 sleep(1)
                 continue
-            # 处理周年活动弹出的窗口
-            if auto.click_element("home/close_anniversary_event_assets.png"):
+            # 处理活动签到/周年活动弹出的窗口
+            if auto.click_element(
+                "home/close_event_popup_assets.png", threshold=0.8, model="normal"
+            ) or auto.click_element("home/close_anniversary_event_assets.png"):
                 continue
             retry()
             main_loop_count -= 1
@@ -1696,8 +1698,10 @@ class Mirror:
             if auto.click_element("mirror/claim_reward/use_enkephalin_assets.png", threshold=0.75):  # 降低识别阈值
                 sleep(1)
                 continue
-            # 处理周年活动弹出的窗口
-            if auto.click_element("home/close_anniversary_event_assets.png"):
+            # 处理活动签到/周年活动弹出的窗口
+            if auto.click_element(
+                "home/close_event_popup_assets.png", threshold=0.8, model="normal"
+            ) or auto.click_element("home/close_anniversary_event_assets.png"):
                 continue
             retry()
             main_loop_count -= 1
